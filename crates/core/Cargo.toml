@@ -1,0 +1,8 @@
+[package]
+name = "fetchferret-core"
+description = "UI-independent core of FetchFerret"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

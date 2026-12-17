@@ -1,0 +1,17 @@
+[package]
+name = "fetchferret"
+description = "A fast, lightweight, git-friendly API client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "fetchferret_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+fetchferret-core = { path = "../crates/core" }
+tauri = { version = "2", features = [] }

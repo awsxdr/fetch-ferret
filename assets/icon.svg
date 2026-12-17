@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="1024" height="1024">
+  <!-- Placeholder until FetchFerret has a proper icon. -->
+  <rect width="512" height="512" rx="112" fill="#6b4f3a"/>
+  <g fill="#f4ead8">
+    <path d="M112 144h128v48h-76v48h64v48h-64v80h-52z"/>
+    <path d="M272 144h128v48h-76v48h64v48h-64v80h-52z"/>
+  </g>
+</svg>
