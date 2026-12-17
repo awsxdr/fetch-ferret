@@ -1,15 +1,20 @@
 //! Thin Tauri shell: commands that call into `fetchferret-core`, plus the file watcher.
 
+mod variables;
+
 use std::{collections::HashMap, path::PathBuf, sync::Mutex};
 
 use fetchferret_core::{
     http::{self, HttpResponse},
     model::HttpRequest,
-    project::{self, LoadedRequest, Project, SaveResult},
+    model::Param,
+    model::ScopeConfig,
+    project::{self, LoadedRequest, LoadedScope, Project, SaveResult, ScopeChange},
+    vars::{Context, InheritedHeader, VariableInfo},
     yaml,
 };
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::oneshot;
 
 #[derive(Default)]
@@ -109,12 +114,119 @@ fn create_request(
 }
 
 #[tauri::command]
+fn rename_request(state: State<AppState>, path: String, name: String) -> Result<String, String> {
+    project::rename_request(&state.root()?, &path, &name)
+}
+
+/// Moves a request to the recycle bin, so a slip of the mouse can be undone.
+#[tauri::command]
+fn delete_request(state: State<AppState>, path: String) -> Result<(), String> {
+    let file = project::request_file(&state.root()?, &path)?;
+    trash::delete(&file).map_err(|e| format!("couldn't move {path} to the recycle bin: {e}"))
+}
+
+#[tauri::command]
+fn load_scope(state: State<AppState>, file: String) -> Result<LoadedScope, String> {
+    project::load_scope(&state.root()?, &file)
+}
+
+#[tauri::command]
+fn save_scope(
+    state: State<AppState>,
+    file: String,
+    base: Option<String>,
+    config: ScopeConfig,
+) -> Result<SaveResult, String> {
+    project::save_scope(&state.root()?, &file, base.as_deref(), &config)
+}
+
+#[tauri::command]
+fn save_scopes(state: State<AppState>, changes: Vec<ScopeChange>) -> Result<(), String> {
+    project::save_scopes(&state.root()?, &changes)
+}
+
+#[tauri::command]
+fn create_environment(state: State<AppState>, name: String) -> Result<(), String> {
+    project::create_environment(&state.root()?, &name)
+}
+
+#[tauri::command]
+fn unignored_dotenv(state: State<AppState>) -> Result<Vec<String>, String> {
+    Ok(project::unignored_dotenv(&state.root()?))
+}
+
+#[tauri::command]
+fn get_environment(
+    state: State<AppState>,
+    store: State<variables::Store>,
+) -> Result<Option<String>, String> {
+    Ok(store.environment(&state.root()?))
+}
+
+#[tauri::command]
+fn set_environment(
+    state: State<AppState>,
+    store: State<variables::Store>,
+    name: Option<String>,
+) -> Result<(), String> {
+    store.set_environment(&state.root()?, name)
+}
+
+#[tauri::command]
+fn list_variables(
+    state: State<AppState>,
+    store: State<variables::Store>,
+    environment: Option<String>,
+) -> Result<Vec<VariableInfo>, String> {
+    store.describe(&state.root()?, environment.as_deref())
+}
+
+#[tauri::command]
+fn set_secret(
+    state: State<AppState>,
+    store: State<variables::Store>,
+    environment: Option<String>,
+    name: String,
+    value: Option<String>,
+) -> Result<(), String> {
+    store.set_secret(&state.root()?, environment.as_deref(), &name, value)
+}
+
+#[tauri::command]
+fn inherited_headers(
+    state: State<AppState>,
+    path: Option<String>,
+    headers: Vec<Param>,
+) -> Result<Vec<InheritedHeader>, String> {
+    // Values are shown as written, so no environment or env vars are needed.
+    let no_env = |_: &str| None;
+    let context = Context::load(&state.root()?, path.as_deref(), None, &no_env)?;
+    Ok(context.inherited_headers(&headers))
+}
+
+/// What would stop this request from being sent, if anything.
+#[tauri::command]
+fn check_request(
+    state: State<AppState>,
+    store: State<variables::Store>,
+    path: Option<String>,
+    request: HttpRequest,
+) -> Result<Option<String>, String> {
+    Ok(store
+        .prepare(&state.root()?, path.as_deref(), &request)
+        .err())
+}
+
+#[tauri::command]
 async fn send_request(
     state: State<'_, AppState>,
+    store: State<'_, variables::Store>,
     id: String,
+    path: Option<String>,
     request: HttpRequest,
 ) -> Result<HttpResponse, String> {
     let root = state.root()?;
+    let request = store.prepare(&root, path.as_deref(), &request)?;
     let (tx, rx) = oneshot::channel();
     state.in_flight.lock().unwrap().insert(id.clone(), tx);
     let result = tokio::select! {
@@ -137,6 +249,15 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())
+        .setup(|app| {
+            // The override exists so tests don't touch the real app data folder.
+            let dir = match std::env::var_os("FETCHFERRET_DATA_DIR") {
+                Some(dir) => PathBuf::from(dir),
+                None => app.path().app_data_dir()?,
+            };
+            app.manage(variables::Store::load(&dir));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             startup_path,
             open_project,
@@ -148,6 +269,19 @@ pub fn run() {
             create_request,
             send_request,
             cancel_request,
+            rename_request,
+            delete_request,
+            load_scope,
+            save_scope,
+            save_scopes,
+            create_environment,
+            get_environment,
+            set_environment,
+            list_variables,
+            set_secret,
+            check_request,
+            inherited_headers,
+            unignored_dotenv,
         ])
         .run(tauri::generate_context!())
         .expect("error while running FetchFerret");

@@ -13,6 +13,8 @@ pub struct HttpRequest {
     pub url: String,
     pub query: Vec<Param>,
     pub headers: Vec<Param>,
+    /// Null means "inherit".
+    pub auth: Option<Auth>,
     pub body: Option<Body>,
     pub settings: Settings,
     pub scripts: Scripts,
@@ -190,6 +192,166 @@ fn params_value(params: &[Param]) -> Value {
     )
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../src/lib/bindings/")]
+pub struct Auth {
+    pub kind: String,
+    /// The remaining keys of the `auth` block, in file order.
+    pub fields: Vec<(String, String)>,
+}
+
+impl Auth {
+    pub fn new(kind: &str, fields: &[(&str, &str)]) -> Self {
+        Self {
+            kind: kind.into(),
+            fields: fields
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        }
+    }
+
+    pub fn get(&self, key: &str) -> &str {
+        let found = self.fields.iter().find(|(k, _)| k == key);
+        found.map_or("", |(_, v)| v)
+    }
+
+    pub fn sets_authorization(&self) -> bool {
+        matches!(self.kind.as_str(), "basic" | "bearer" | "awsv4")
+    }
+
+    fn to_value(&self) -> Value {
+        let mut entries = vec![("type".to_string(), Value::str(&self.kind))];
+        entries.extend(self.fields.iter().map(|(k, v)| (k.clone(), Value::str(v))));
+        Value::Map(entries)
+    }
+}
+
+fn auth(v: Option<&Value>) -> Result<Option<Auth>, String> {
+    let Some(v) = v else { return Ok(None) };
+    let Value::Map(entries) = v else {
+        return Err("`auth` should be a mapping with a `type`".into());
+    };
+    let kind = text(v.get("type"), "auth.type")?;
+    if kind.is_empty() {
+        return Err("`auth` needs a `type`".into());
+    }
+    let fields = entries
+        .iter()
+        // Nested values belong to auth types we don't edit yet. They stay in the file untouched.
+        .filter_map(|(k, v)| match v {
+            Value::Scalar { text, .. } if k != "type" => Some((k.clone(), text.clone())),
+            _ => None,
+        })
+        .collect();
+    Ok(Some(Auth { kind, fields }))
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../src/lib/bindings/")]
+#[serde(rename_all = "camelCase")]
+pub struct VarDecl {
+    pub name: String,
+    pub value: Option<String>,
+    pub env: Option<String>,
+    pub secret: bool,
+}
+
+/// What `project.yaml`, a `_folder.yaml` or an environment file can define.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../src/lib/bindings/")]
+#[serde(rename_all = "camelCase")]
+pub struct ScopeConfig {
+    pub vars: Vec<VarDecl>,
+    pub headers: Vec<Param>,
+    pub auth: Option<Auth>,
+}
+
+/// A type that is stored as (part of) a YAML file.
+pub trait Document: PartialEq + Sized {
+    fn from_value(v: &Value) -> Result<Self, String>;
+    fn to_value(&self) -> Value;
+}
+
+impl Document for HttpRequest {
+    fn from_value(v: &Value) -> Result<Self, String> {
+        HttpRequest::from_value(v)
+    }
+    fn to_value(&self) -> Value {
+        HttpRequest::to_value(self)
+    }
+}
+
+impl Document for ScopeConfig {
+    fn from_value(v: &Value) -> Result<Self, String> {
+        if !matches!(v, Value::Map(_)) {
+            return Err("the file should contain a mapping".into());
+        }
+        let vars = match v.get("vars") {
+            None => vec![],
+            Some(Value::Map(entries)) => entries
+                .iter()
+                .map(|(name, v)| {
+                    let optional = |k: &str| v.get(k).map(|x| text(Some(x), k)).transpose();
+                    Ok(match v {
+                        Value::Map(_) => VarDecl {
+                            name: name.clone(),
+                            value: optional("value")?,
+                            env: optional("env")?,
+                            secret: boolean(v.get("secret"), "secret")?.unwrap_or(false),
+                        },
+                        _ => VarDecl {
+                            name: name.clone(),
+                            value: Some(text(Some(v), name)?),
+                            ..VarDecl::default()
+                        },
+                    })
+                })
+                .collect::<Result<_, String>>()?,
+            Some(x) if text(Some(x), "vars").is_ok_and(|t| t.is_empty()) => vec![],
+            Some(_) => return Err("`vars` should be a mapping".into()),
+        };
+        Ok(Self {
+            vars,
+            headers: params(v.get("headers"), "headers")?,
+            auth: auth(v.get("auth"))?,
+        })
+    }
+
+    fn to_value(&self) -> Value {
+        let mut root = vec![];
+        if !self.vars.is_empty() {
+            let vars = self.vars.iter().map(|d| {
+                let value = match (&d.value, &d.env, d.secret) {
+                    (Some(value), None, false) => Value::str(value),
+                    _ => {
+                        let mut m = vec![];
+                        if d.secret {
+                            m.push(("secret".to_string(), Value::plain("true")));
+                        }
+                        if let Some(env) = &d.env {
+                            m.push(("env".to_string(), Value::str(env)));
+                        }
+                        if let Some(value) = &d.value {
+                            m.push(("value".to_string(), Value::str(value)));
+                        }
+                        Value::Map(m)
+                    }
+                };
+                (d.name.clone(), value)
+            });
+            root.push(("vars".to_string(), Value::Map(vars.collect())));
+        }
+        if !self.headers.is_empty() {
+            root.push(("headers".into(), params_value(&self.headers)));
+        }
+        if let Some(a) = &self.auth {
+            root.push(("auth".into(), a.to_value()));
+        }
+        Value::Map(root)
+    }
+}
+
 impl HttpRequest {
     pub fn from_value(v: &Value) -> Result<Self, String> {
         if !matches!(v, Value::Map(_)) {
@@ -231,6 +393,7 @@ impl HttpRequest {
             url: text(v.get("url"), "url")?,
             query: params(v.get("query"), "query")?,
             headers: params(v.get("headers"), "headers")?,
+            auth: auth(v.get("auth"))?,
             body,
             settings: Settings {
                 timeout: get("timeout")
@@ -259,6 +422,9 @@ impl HttpRequest {
         }
         if !self.headers.is_empty() {
             root.push(("headers".into(), params_value(&self.headers)));
+        }
+        if let Some(a) = &self.auth {
+            root.push(("auth".into(), a.to_value()));
         }
         if let Some(b) = &self.body {
             let mut m = vec![("type".to_string(), Value::str(b.kind.as_str()))];

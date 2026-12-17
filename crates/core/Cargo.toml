@@ -6,11 +6,18 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+aws-credential-types = { version = "1.4", features = ["hardcoded-credentials"] }
+aws-sigv4 = { version = "1.7", features = ["sign-http", "http1"] }
+base64 = "0.22"
+dotenvy = "0.15"
+fastrand = "2"
 reqwest = { version = "0.13", features = ["multipart"] }
 saphyr-parser = "0.4.1"
 serde = { version = "1.0.230", features = ["derive"] }
 tempfile = "3.27.0"
+time = { version = "0.3", features = ["formatting"] }
 ts-rs = "12.0.1"
+uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 proptest = "1.12.0"

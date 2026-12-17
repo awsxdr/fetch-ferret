@@ -5,4 +5,8 @@ export type LoadedRequest = { request: HttpRequest,
 /**
  * The file's exact text. Passed back when saving, to detect changes made elsewhere.
  */
-source: string, };
+source: string, 
+/**
+ * The file contains git conflict markers, so `request` is empty.
+ */
+conflicted: boolean, };

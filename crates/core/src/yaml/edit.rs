@@ -206,7 +206,11 @@ fn set(src: &mut String, path: &[Seg], value: &Value) -> Result<(), String> {
                     (quoted_end(src, *start, *style)?, emit::double_quoted(new))
                 }
                 _ => {
-                    let safe = *plain || emit::plain_safe(new, found.in_flow);
+                    // `port: 5000` edited to 8080 should stay unquoted.
+                    let typed = |s: &str| s.parse::<f64>().is_ok() || s == "true" || s == "false";
+                    let safe = *plain
+                        || emit::plain_safe(new, found.in_flow)
+                        || (typed(text) && typed(new) && new.trim() == new);
                     (
                         start + src[*start..*end].trim_end().len(),
                         if safe {

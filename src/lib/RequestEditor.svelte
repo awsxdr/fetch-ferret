@@ -1,6 +1,8 @@
 <script lang="ts">
   import { api } from "./api";
+  import AuthEditor from "./AuthEditor.svelte";
   import type { BodyType } from "./bindings/BodyType";
+  import type { InheritedHeader } from "./bindings/InheritedHeader";
   import CodeEditor from "./CodeEditor.svelte";
   import Icon from "./Icon.svelte";
   import Params from "./Params.svelte";
@@ -8,8 +10,60 @@
 
   let { tab }: { tab: Tab } = $props();
 
-  const sections = ["Params", "Headers", "Body", "Pre", "Post", "Tests", "Settings", "Docs"];
+  const sections = [
+    "Params",
+    "Headers",
+    "Auth",
+    "Body",
+    "Pre",
+    "Post",
+    "Tests",
+    "Settings",
+    "Docs",
+  ];
   let section = $state("Params");
+
+  let inherited = $state<InheritedHeader[]>([]);
+  $effect(() => {
+    const headers = $state.snapshot(tab.draft.headers);
+    const path = tab.untitled ? null : tab.path;
+    void store.revision;
+    let stale = false;
+    api.inheritedHeaders(path, headers).then(
+      (found) => {
+        if (!stale) inherited = found;
+      },
+      // A broken project or folder file is already reported under the URL bar.
+      () => {
+        if (!stale) inherited = [];
+      },
+    );
+    return () => {
+      stale = true;
+    };
+  });
+
+  function origin(file: string) {
+    if (file === "project.yaml") return "project";
+    const folder = file.replace(/^requests\/?/, "").replace(/\/?_folder\.yaml$/, "");
+    return folder ? `${folder}/` : "requests/";
+  }
+
+  let problem = $state<string | null>(null);
+  $effect(() => {
+    const request = $state.snapshot(tab.draft);
+    const path = tab.untitled ? null : tab.path;
+    void store.revision;
+    let stale = false;
+    const timer = setTimeout(async () => {
+      const found = request.url ? await api.check(path, request).catch(String) : null;
+      if (!stale) problem = found;
+    }, 250);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+  });
   const methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
   const bodyTypes: BodyType[] = ["json", "text", "xml", "form", "multipart", "file"];
 
@@ -50,6 +104,15 @@
   </button>
 </div>
 
+{#if problem}
+  <div class="problem">
+    <span>{problem}</span>
+    {#if problem.startsWith("unresolved variables")}
+      <button onclick={() => (store.dialog = { kind: "variables" })}>Variables</button>
+    {/if}
+  </div>
+{/if}
+
 <nav>
   {#each sections as s (s)}
     <button class:selected={section === s} onclick={() => (section = s)}>{s}</button>
@@ -60,7 +123,24 @@
   {#if section === "Params"}
     <Params bind:items={tab.draft.query} />
   {:else if section === "Headers"}
-    <Params bind:items={tab.draft.headers} />
+    <div class="headers">
+      {#if inherited.length}
+        <div class="inherited">
+          <h4>Inherited</h4>
+          {#each inherited as h, i (i)}
+            <div class="row">
+              <input readonly aria-label="Inherited header name" value={h.name} />
+              <input readonly aria-label="Value of inherited header {h.name}" value={h.value} />
+              <span title={h.file}>from {origin(h.file)}</span>
+            </div>
+          {/each}
+          <h4>This request</h4>
+        </div>
+      {/if}
+      <Params bind:items={tab.draft.headers} />
+    </div>
+  {:else if section === "Auth"}
+    <AuthEditor bind:auth={tab.draft.auth} inherit="Inherit" />
   {:else if section === "Body"}
     <label>
       Type
@@ -139,6 +219,16 @@
     min-width: 0;
     font-family: var(--mono);
   }
+  .problem {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    margin-top: 6px;
+    color: #c2571a;
+  }
+  .problem button {
+    padding: 3px 8px;
+  }
   nav {
     display: flex;
     gap: 2px;
@@ -157,6 +247,45 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
+  }
+  .headers {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-height: 0;
+    overflow: auto;
+  }
+  .inherited {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .inherited h4 {
+    margin: 4px 0 0;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--muted);
+  }
+  .inherited .row {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+  .inherited input {
+    flex: 1;
+    min-width: 0;
+    font-family: var(--mono);
+    color: var(--muted);
+    background: var(--hover);
+  }
+  .inherited span {
+    width: 110px;
+    flex-shrink: 0;
+    font-size: 11px;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .note {
     margin: 0;

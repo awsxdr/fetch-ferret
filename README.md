@@ -2,7 +2,7 @@
 
 A fast, lightweight, git-friendly API client for HTTP, WebSockets and SSE.
 
-**Early development.** You can open a project, edit HTTP requests, send them and save them. Variables, auth, scripts, WebSockets and SSE are still to come. See [design.md](design.md) for the plan.
+**Early development.** You can build, send and save HTTP requests, with environments, variables, secrets and auth. Scripts, WebSockets and SSE are still to come. See [design.md](design.md) for the plan.
 
 ## Development
 

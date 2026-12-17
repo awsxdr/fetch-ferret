@@ -21,11 +21,14 @@
       {#if files}
         <label><input type="checkbox" bind:checked={p.file} /> File</label>
       {/if}
-      <button title="Remove" onclick={() => items.splice(i, 1)}>×</button>
+      <button type="button" title="Remove" onclick={() => items.splice(i, 1)}>×</button>
     </div>
   {/each}
   <div>
-    <button onclick={() => items.push({ name: "", value: "", disabled: false, file: false })}>
+    <button
+      type="button"
+      onclick={() => items.push({ name: "", value: "", disabled: false, file: false })}
+    >
       + Add
     </button>
   </div>

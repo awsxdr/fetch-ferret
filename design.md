@@ -62,7 +62,7 @@ A project is a single folder. A request is a single file. Folders in the UI are 
 
 ```
 orders-api/
-├── project.yaml                  # name, format version, project-wide defaults
+├── project.yaml                  # name, Default environment, project-wide headers and auth
 ├── .env                          # optional, gitignored
 ├── .env.staging                  # optional, gitignored
 ├── .gitignore
@@ -195,9 +195,9 @@ A `_folder.yaml` has no `format` or `name`, and may also have `order`.
 
 Inheritance, from project to folders to request:
 
-- **Headers** are merged by name, case-insensitively. The nearest definition wins.
-- **Auth** is not merged. The nearest `auth` block is used as a whole, and `auth: { type: none }` opts out of an inherited one.
-- **Variables** resolve as described in [section 5.3](#53-resolving).
+- **Headers** are merged by name, case-insensitively. The nearest definition wins. A disabled header switches off an inherited header of the same name.
+- **Auth** is not merged. The nearest `auth` block is used as a whole, and `auth: { type: none }` opts out of an inherited one. An `Authorization` header written on the request beats inherited auth that would set that header. Requests with an API key header or AWS auth don't follow redirects to another origin.
+- **Variables** are defined by the project and its environments, not by folders. See [section 5](#5-variables-environments-and-secrets).
 - **Scripts** don't override each other. They all run, in the order given in [section 6.1](#61-script-types-and-lifecycle).
 
 ### 4.4 Rules for git-friendliness
@@ -234,7 +234,6 @@ Cases the prototype got wrong or didn't cover, which the real implementation nee
 | Data | Location |
 |---|---|
 | Secret values typed into the app | Memory only, gone when the app closes |
-| Non-secret per-machine variable values | App data, per project and environment |
 | Non-secret values set by scripts, for declared variables | App data, per project and environment |
 | Values set by scripts, for undeclared variables | Memory only |
 | Cookies | Memory only, per project and environment |
@@ -246,75 +245,83 @@ Cases the prototype got wrong or didn't cover, which the real implementation nee
 
 ### 4.6 External changes
 
+A file containing git conflict markers is flagged, and can't be edited or sent until it's resolved in git. FetchFerret doesn't try to merge.
+
 The app watches the project folder. After a `git pull`, branch switch or edit in another editor, the UI updates in place. If a file changes on disk while it has unsaved edits in the app, the user is shown both versions and chooses; nothing is silently overwritten.
 
 Closing a tab or the app with unsaved requests prompts to save or discard them.
 
 ## 5. Variables, environments and secrets
 
-### 5.1 Declaring
+A variable uses the selected environment's value if it has one, otherwise the value from the Default environment. Either can be read from an env var.
 
-Environment files declare which variables exist and where their values can come from:
+### 5.1 Environments
+
+There is always a **Default** environment, stored in `project.yaml`. It declares every variable that exists. Other environments are files in `environments/`, and can only override variables that Default declares, so every environment shows the same list.
 
 ```yaml
-# environments/local.yaml
+# project.yaml (the Default environment)
 vars:
-  port: 5000                     # shorthand for { value: 5000 }
-  baseUrl: "http://localhost:{{port}}"
-
-  clientId:
-    env: ORDERS_CLIENT_ID        # read from a system env var or .env file
-    value: dev-client            # fallback if neither is set
-
-  clientSecret:
+  apiVersion: v2                 # shorthand for { value: v2 }
+  baseUrl:
+    env: ORDERS_URL              # use this env var if it's set
+    value: http://localhost:5000 # otherwise use this
+  token:
     secret: true
-    env: ORDERS_CLIENT_SECRET    # optional; without it, the value is typed in
-
-  accessToken:
-    secret: true                 # set by a login script, gone when the app closes
+    env: ORDERS_TOKEN            # optional; without it, the value is typed in
 ```
 
-### 5.2 Secrets
+```yaml
+# environments/production.yaml
+vars:
+  baseUrl: https://api.example.com
+  token:
+    env: ORDERS_PROD_TOKEN
+```
 
-`secret` is the only flag. A secret variable:
+An environment can override a variable's value, the env var it's read from, or both. Whether a variable is a secret is decided by Default alone.
 
-- is **never persisted by the app**, however it got its value
-- can get its value from a system environment variable, a `.env` file, being typed in, or a script
-- must be typed in again after a restart if it has no environment or `.env` source
-- is masked in the UI
-- cannot have a `value` in the environment file or a saved per-machine value
+Folders can set headers and auth, but don't define variables.
 
-This includes tokens obtained by scripts or OAuth 2 flows: if they're secret, they live in memory only.
+### 5.2 Resolving
 
-### 5.3 Resolving
+For a normal variable, the first of these that has a value wins:
 
-The first source that has a value wins.
+1. The env var linked by the selected environment
+2. The selected environment's value
+3. The env var linked by Default, if the selected environment doesn't link its own
+4. Default's value
 
-| | Non-secret | Secret |
-|---|---|---|
-| 1 | Set by a script (persisted if declared) | Set by a script (memory) |
-| 2 | Per-machine value set in the app (persisted) | Typed into the app (memory) |
-| 3 | System environment variable named by `env` | System environment variable named by `env` |
-| 4 | `.env.<environment>`, then `.env` | `.env.<environment>`, then `.env` |
-| 5 | `value` in the file | none |
+So in the example above, `production` always uses `https://api.example.com`, even on a machine where `ORDERS_URL` is set to something else.
 
-Script-set and per-machine values are scoped to the selected environment, so a staging token can't leak into production.
+"Env var" means a system environment variable if one is set, then `.env.<environment>`, then `.env`.
 
-Variables can be declared in an environment, a folder or the project. When the same name is declared in more than one place, the selected environment wins, then the nearest folder, then the project.
+### 5.3 Secrets
 
-The environment screen shows each variable's current value, which source it came from, and a way to clear script-set and per-machine values.
+A secret variable:
+
+- is **never persisted by the app**, and can't have a value in any project file
+- uses a value typed in for this session if there is one, otherwise its env var
+- reads the env var linked by the selected environment if it links one, otherwise the one linked by Default. **If the environment's own env var isn't set, there is no value.** It never falls back to Default's secret, which could send a development token to production.
+- is masked in the UI, and must be typed in again after a restart if it has no env var
+
+Typed values belong to one environment. This includes, later, tokens obtained by scripts or OAuth 2 flows: if they're secret, they live in memory only.
 
 ### 5.4 Undeclared variables
 
-A script can set a variable that isn't declared anywhere. It's usable by later requests, is never persisted, and is gone when the app closes. The UI lists these separately, each with a **Declare** button that adds it to an environment, folder or the project, with the option to mark it secret.
+A script can set a variable that isn't declared. It's usable by later requests, is never persisted, and is gone when the app closes. The UI lists these separately, each with a **Declare** button that adds it to the Default environment, with the option to mark it secret.
+
+Non-secret values set by scripts for declared variables are persisted on this machine, per environment, and are shown in the UI with a way to clear them. How they sit alongside the sources above is to be designed in milestone 4.
 
 ### 5.5 `.env` files
 
-`.env` in the project root applies to every environment. `.env.<environment>` (e.g. `.env.staging`) applies to that environment and takes precedence over `.env`. They're a source for the names referenced by `env:`, with a real system environment variable taking precedence over both. The app watches and reloads them.
+`.env` in the project root applies to every environment. `.env.<environment>` (e.g. `.env.staging`) applies to that environment and takes precedence over `.env`. They're only read for names that a variable links to. The app watches and reloads them, and warns if git wouldn't ignore them.
 
 ### 5.6 Resolution details
 
-An unresolved `{{variable}}` is highlighted in the editor and blocks sending with a clear message. It is never sent as literal text by accident.
+An unresolved `{{variable}}` blocks sending, and is never sent as literal text by accident. Unresolved names are listed under the URL bar as you type. (Highlighting them inline in the editor is still to do.)
+
+Only values written in a project file can themselves contain `{{variables}}`. Values from secrets, system environment variables and `.env` files are used exactly as they are.
 
 Built-in dynamic values: `{{$uuid}}`, `{{$timestamp}}`, `{{$isoDate}}`, `{{$randomInt}}`.
 
@@ -528,7 +535,7 @@ Milestone 0 is repository and tooling setup. Each milestone after it ends with s
 0. **Foundations.** Tauri + Svelte skeleton, Rust workspace, linting, formatting, test runners, CI.
 1. **Spike.** Prove comment-preserving YAML round-trips and QuickJS embedding. *Done: see sections 4.4 and 6.7.*
 2. **HTTP client.** Open a folder, edit and send requests, save to disk, file watching. *Done.*
-3. **Variables.** Environments, secrets, `.env` files, inheritance, auth types except OAuth 2.
+3. **Variables.** Environments, secrets, `.env` files, inheritance, auth types except OAuth 2. Also renaming and deleting requests, and flagging merge conflicts. *Done.*
 4. **Scripting.** Pre, Post and Tests scripts, `run`, `skip`, console.
 5. **Streaming.** SSE and WebSockets, including the event log and `socket` test API.
 6. **Daily driver.** History, cookies, proxy and certs, OAuth 2, curl in/out, Postman import. **This completes v1.**
@@ -564,7 +571,7 @@ All made 2026-12-17.
 - **File format is YAML.**
 - **Scripts are stored inline in the request file**, to keep everything about a request together. Shared code still goes in `scripts/`.
 - **`secret` is a single flag, and secrets are never persisted by the app.** They come from environment variables or `.env` files, or are typed in (or set by a script) each session. No keychain.
-- **Declared non-secret values persist between sessions.**
+- **Every variable is declared in the Default environment**, and other environments override its value, its env var link, or both. There are no folder variables or app-managed per-machine overrides.
 - **Scripts can set undeclared variables**, which are not persisted and can be converted to declared ones from the UI.
 - **`.env` files are supported** as a variable source.
 - **UI framework is Svelte 5.**

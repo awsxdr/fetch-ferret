@@ -1,11 +1,19 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { HttpRequest } from "./bindings/HttpRequest";
 import type { HttpResponse } from "./bindings/HttpResponse";
+import type { InheritedHeader } from "./bindings/InheritedHeader";
 import type { LoadedRequest } from "./bindings/LoadedRequest";
+import type { Param } from "./bindings/Param";
+import type { LoadedScope } from "./bindings/LoadedScope";
 import type { Project } from "./bindings/Project";
 import type { SaveResult } from "./bindings/SaveResult";
+import type { ScopeChange } from "./bindings/ScopeChange";
+import type { ScopeConfig } from "./bindings/ScopeConfig";
+import type { VariableInfo } from "./bindings/VariableInfo";
 
 export type { HttpRequest, HttpResponse, Project };
+
+type Path = string | null;
 
 export const api = {
   startupPath: () => invoke<string | null>("startup_path"),
@@ -19,6 +27,25 @@ export const api = {
     invoke<string>("preview_request", { base, request }),
   create: (name: string, request: HttpRequest) =>
     invoke<string>("create_request", { name, request }),
-  send: (id: string, request: HttpRequest) => invoke<HttpResponse>("send_request", { id, request }),
+  rename: (path: string, name: string) => invoke<string>("rename_request", { path, name }),
+  delete: (path: string) => invoke<void>("delete_request", { path }),
+  send: (id: string, path: Path, request: HttpRequest) =>
+    invoke<HttpResponse>("send_request", { id, path, request }),
   cancel: (id: string) => invoke<void>("cancel_request", { id }),
+  check: (path: Path, request: HttpRequest) =>
+    invoke<string | null>("check_request", { path, request }),
+  inheritedHeaders: (path: Path, headers: Param[]) =>
+    invoke<InheritedHeader[]>("inherited_headers", { path, headers }),
+  loadScope: (file: string) => invoke<LoadedScope>("load_scope", { file }),
+  saveScope: (file: string, base: string | null, config: ScopeConfig) =>
+    invoke<SaveResult>("save_scope", { file, base, config }),
+  saveScopes: (changes: ScopeChange[]) => invoke<void>("save_scopes", { changes }),
+  createEnvironment: (name: string) => invoke<void>("create_environment", { name }),
+  environment: () => invoke<string | null>("get_environment"),
+  setEnvironment: (name: string | null) => invoke<void>("set_environment", { name }),
+  variables: (environment: string | null) =>
+    invoke<VariableInfo[]>("list_variables", { environment }),
+  setSecret: (environment: string | null, name: string, value: string | null) =>
+    invoke<void>("set_secret", { environment, name, value }),
+  unignoredDotenv: () => invoke<string[]>("unignored_dotenv"),
 };

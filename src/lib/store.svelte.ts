@@ -16,10 +16,19 @@ export interface Tab {
   conflict: { disk: string | null; mine: string } | null;
   /** Set when the file on disk can't currently be read as a request. */
   loadError: string | null;
+  /** The file on disk contains git conflict markers. */
+  gitConflict: boolean;
   response: HttpResponse | null;
   sendError: string | null;
   sending: string | null;
 }
+
+export type Dialog =
+  | { kind: "rename"; path: string }
+  | { kind: "delete"; path: string }
+  | { kind: "newEnvironment" }
+  | { kind: "variables" }
+  | { kind: "scope"; file: string };
 
 const copy = (r: HttpRequest): HttpRequest => JSON.parse(JSON.stringify(r));
 
@@ -28,6 +37,7 @@ const blank = (): HttpRequest => ({
   url: "",
   query: [],
   headers: [],
+  auth: null,
   body: null,
   settings: { timeout: null, followRedirects: null, verifyTls: null },
   scripts: { pre: "", post: "", tests: "" },
@@ -57,6 +67,52 @@ class Store {
     done: (saved: boolean) => void;
   } | null>(null);
   private untitledCount = 0;
+  dialog = $state<Dialog | null>(null);
+  environment = $state<string | null>(null);
+  warnings = $state<string[]>([]);
+  /** Bumped whenever something that affects variable resolution may have changed. */
+  revision = $state(0);
+
+  changed() {
+    this.revision++;
+    api.unignoredDotenv().then((files) => {
+      this.warnings = files.map(
+        (f) => `${f} isn't ignored by git, so it could be committed. Add it to .gitignore.`,
+      );
+    });
+  }
+
+  async selectEnvironment(name: string | null) {
+    await this.guard(async () => {
+      await api.setEnvironment(name);
+      this.environment = name;
+      this.changed();
+    });
+  }
+
+  async createEnvironment(name: string) {
+    await api.createEnvironment(name);
+    this.project = await api.refreshProject();
+    await this.selectEnvironment(name.trim());
+  }
+
+  async rename(path: string, name: string) {
+    if (this.tabs.some((t) => t.path !== path && t.path === `${name.trim()}.http.yaml`))
+      throw `\`${name.trim()}\` is already open in another tab`;
+    const renamed = await api.rename(path, name);
+    const tab = this.tabs.find((t) => t.path === path);
+    if (tab) tab.path = renamed;
+    if (this.activePath === path) this.activePath = renamed;
+    this.project = await api.refreshProject();
+  }
+
+  async deleteRequest(path: string) {
+    await api.delete(path);
+    // A tab with unsaved edits stays open, and is told that its file has gone.
+    const tab = this.tabs.find((t) => t.path === path);
+    if (tab && !isDirty(tab)) this.remove(tab);
+    this.project = await api.refreshProject();
+  }
 
   get active() {
     return this.tabs.find((t) => t.path === this.activePath) ?? null;
@@ -85,17 +141,20 @@ class Store {
       for (const tab of pending.tabs) {
         // Show the tab being saved, as it may need naming or have a conflict to resolve.
         this.activePath = tab.path;
-        if (tab.conflict || !(await this.save(tab))) return;
+        if (tab.conflict || tab.gitConflict || !(await this.save(tab))) return;
       }
     }
     pending.proceed();
   }
 
-  private show(project: Project) {
+  private async show(project: Project) {
     this.project = project;
     this.tabs = [];
     this.activePath = null;
+    this.dialog = null;
     localStorage.setItem("lastProject", project.root);
+    this.environment = await api.environment();
+    this.changed();
   }
 
   async init() {
@@ -117,11 +176,12 @@ class Store {
   async openRequest(path: string) {
     if (!this.tabs.some((t) => t.path === path)) {
       await this.guard(async () => {
-        const { request, source } = await api.load(path);
+        const { request, source, conflicted } = await api.load(path);
         if (this.tabs.some((t) => t.path === path)) return;
         this.tabs.push({
           id: crypto.randomUUID(),
           untitled: null,
+          gitConflict: conflicted,
           path,
           source,
           saved: request,
@@ -143,6 +203,7 @@ class Store {
     this.tabs.push({
       id: crypto.randomUUID(),
       path,
+      gitConflict: false,
       untitled: n === 1 ? "Untitled" : `Untitled ${n}`,
       source: "",
       saved: blank(),
@@ -203,6 +264,7 @@ class Store {
         this.naming = { tab, error: null, busy: false, done };
       });
     }
+    if (tab.gitConflict) return false;
     let ok = false;
     await this.guard(async () => {
       const request = copy(tab.draft);
@@ -227,11 +289,11 @@ class Store {
   }
 
   async send(tab: Tab) {
-    if (tab.sending) return;
+    if (tab.sending || tab.gitConflict) return;
     const id = crypto.randomUUID();
     Object.assign(tab, { sending: id, sendError: null, response: null });
     try {
-      tab.response = await api.send(id, copy(tab.draft));
+      tab.response = await api.send(id, tab.untitled ? null : tab.path, copy(tab.draft));
     } catch (e) {
       tab.sendError = String(e);
     } finally {
@@ -254,6 +316,9 @@ class Store {
         this.syncAgain = false;
         if (!this.project) return;
         this.project = await api.refreshProject();
+        if (this.environment && !this.project.environments.includes(this.environment))
+          this.environment = null;
+        this.changed();
         for (const tab of this.tabs) await this.syncTab(tab);
       } while (this.syncAgain);
     } catch (e) {
@@ -266,10 +331,17 @@ class Store {
   private async syncTab(tab: Tab) {
     if (tab.untitled) return;
     const before = tab.source;
+    const path = tab.path;
     try {
-      const { request, source } = await api.load(tab.path);
-      if (tab.source !== before) return; // we saved while this was loading
+      const { request, source, conflicted } = await api.load(path);
+      // We saved or renamed it while this was loading.
+      if (tab.source !== before || tab.path !== path) return;
       tab.loadError = null;
+      tab.gitConflict = conflicted;
+      if (conflicted) {
+        tab.conflict = null;
+        return;
+      }
       if (source === tab.source) {
         tab.conflict = null;
       } else if (isDirty(tab)) {
@@ -278,6 +350,8 @@ class Store {
         Object.assign(tab, { source, saved: request, draft: copy(request), conflict: null });
       }
     } catch (e) {
+      if (tab.path !== path) return;
+      tab.gitConflict = false;
       const exists = (nodes: Project["tree"]): boolean =>
         nodes.some((n) => n.path === tab.path || exists(n.children));
       if (this.project && !exists(this.project.tree)) {

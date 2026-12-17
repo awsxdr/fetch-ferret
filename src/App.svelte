@@ -2,6 +2,7 @@
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { onMount } from "svelte";
+  import Dialogs from "./lib/Dialogs.svelte";
   import Icon from "./lib/Icon.svelte";
   import RequestEditor from "./lib/RequestEditor.svelte";
   import ResponsePane from "./lib/ResponsePane.svelte";
@@ -23,7 +24,11 @@
   function keydown(event: KeyboardEvent) {
     const tab = store.active;
     if (event.key === "Escape" && store.naming) return store.cancelName();
-    if (!tab || store.pending || store.naming || !(event.ctrlKey || event.metaKey)) return;
+    // The variables dialog handles Escape itself, as it may have unsaved changes.
+    if (event.key === "Escape" && store.dialog && store.dialog.kind !== "variables")
+      return void (store.dialog = null);
+    if (!tab || store.pending || store.naming || store.dialog || !(event.ctrlKey || event.metaKey))
+      return;
     if (event.key === "Enter") {
       event.preventDefault();
       event.stopPropagation();
@@ -91,6 +96,44 @@
           <Icon name="open-project" />
         </button>
       </header>
+      <div class="environment">
+        <select
+          aria-label="Environment"
+          value={store.environment ?? ""}
+          onchange={(e) => {
+            const value = e.currentTarget.value;
+            if (value === "/new") {
+              e.currentTarget.value = store.environment ?? "";
+              store.dialog = { kind: "newEnvironment" };
+            } else store.selectEnvironment(value || null);
+          }}
+        >
+          <option value="">Default</option>
+          {#each store.project.environments as env (env)}
+            <option>{env}</option>
+          {/each}
+          <option value="/new">New environment…</option>
+        </select>
+        <button
+          class="icon"
+          title="Variables"
+          aria-label="Variables"
+          onclick={() => (store.dialog = { kind: "variables" })}
+        >
+          <Icon name="variables" />
+        </button>
+        <button
+          class="icon"
+          title="Project settings"
+          aria-label="Project settings"
+          onclick={() => (store.dialog = { kind: "scope", file: "project.yaml" })}
+        >
+          <Icon name="settings" />
+        </button>
+      </div>
+      {#each store.warnings as warning (warning)}
+        <p class="warning">{warning}</p>
+      {/each}
       <div class="tree"><Tree nodes={store.project.tree} /></div>
       <button class="new" onclick={() => store.newRequest()}>+ New request</button>
     </aside>
@@ -110,6 +153,15 @@
         {@const tab = store.active}
         {#if tab.loadError}
           <div class="banner error">This file can't be read at the moment: {tab.loadError}</div>
+        {/if}
+        {#if tab.gitConflict}
+          <div class="gitconflict">
+            <h2>This file has merge conflicts</h2>
+            <p>
+              Resolve them in git or your editor. The request will reappear here as soon as the file
+              is fixed{isDirty(tab) ? ", and your unsaved edits will still be here" : ""}.
+            </p>
+          </div>
         {/if}
         {#if tab.conflict}
           <div class="conflict">
@@ -134,24 +186,33 @@
               <button onclick={() => store.useDisk(tab)}>
                 {tab.conflict.disk === null ? "Close it" : "Use the version on disk"}
               </button>
-              <button onclick={() => store.save(tab, tab.conflict!.disk)}>
+              <button
+                title={tab.conflict.disk === null
+                  ? "Create the file again with your version"
+                  : "Replaces the whole request with your version, including fields you didn't edit"}
+                onclick={() => store.save(tab, tab.conflict!.disk)}
+              >
                 {tab.conflict.disk === null ? "Recreate it" : "Overwrite with mine"}
               </button>
             </div>
           </div>
         {/if}
-        {#key tab.id}
-          <div class="split">
-            <section><RequestEditor {tab} /></section>
-            <section><ResponsePane {tab} /></section>
-          </div>
-        {/key}
+        {#if !tab.gitConflict}
+          {#key tab.id}
+            <div class="split">
+              <section><RequestEditor {tab} /></section>
+              <section><ResponsePane {tab} /></section>
+            </div>
+          {/key}
+        {/if}
       {:else}
         <p class="empty">Select a request, or create one.</p>
       {/if}
     </main>
   </div>
 {/if}
+
+<Dialogs />
 
 {#if store.pending}
   <div class="backdrop">
@@ -223,6 +284,31 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .environment {
+    display: flex;
+    gap: 4px;
+    padding: 0 8px 8px;
+  }
+  .environment select {
+    flex: 1;
+    min-width: 0;
+  }
+  .warning {
+    margin: 0 8px 8px;
+    color: #d14b4b;
+    font-size: 12px;
+  }
+  .gitconflict {
+    margin: auto;
+    text-align: center;
+    max-width: 420px;
+  }
+  .gitconflict h2 {
+    font-size: 15px;
+  }
+  .gitconflict p {
+    color: var(--muted);
   }
   .tree {
     flex: 1;

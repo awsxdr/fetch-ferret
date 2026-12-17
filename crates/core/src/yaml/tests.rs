@@ -217,6 +217,48 @@ fn zero_indented_list() {
 }
 
 #[test]
+fn add_auth_in_canonical_position() {
+    swap(
+        "\"1\"\n",
+        "\"1\"\nauth:\n  type: bearer\n  token: \"{{token}}\"\n",
+        |r| r.auth = Some(crate::model::Auth::new("bearer", &[("token", "{{token}}")])),
+    );
+}
+#[test]
+fn nested_auth_fields_survive_an_edit_to_a_sibling() {
+    let src = "url: x\nauth:\n  type: oauth2\n  scopes: [a, b]\n  clientId: one\n";
+    check(
+        src,
+        |r| r.auth.as_mut().unwrap().fields[0].1 = "two".into(),
+        &src.replace("one", "two"),
+    );
+}
+
+const ENVIRONMENT: &str = "# Staging\nvars:\n  port: 5000 # default\n  key:\n    secret: true # never commit\n    env: KEY\n";
+#[test]
+fn edit_a_variable() {
+    let mut doc: crate::model::ScopeConfig = read(ENVIRONMENT).unwrap();
+    doc.vars[0].value = Some("8080".into());
+    assert_eq!(
+        update(ENVIRONMENT, &doc).unwrap(),
+        ENVIRONMENT.replace("5000", "8080")
+    );
+}
+#[test]
+fn add_a_variable() {
+    let mut doc: crate::model::ScopeConfig = read(ENVIRONMENT).unwrap();
+    doc.vars.push(crate::model::VarDecl {
+        name: "host".into(),
+        value: Some("localhost".into()),
+        ..Default::default()
+    });
+    assert_eq!(
+        update(ENVIRONMENT, &doc).unwrap(),
+        format!("{ENVIRONMENT}  host: localhost\n")
+    );
+}
+
+#[test]
 fn unknown_keys_are_left_alone() {
     check(
         "url: x\nauth:\n  type: bearer # later\n  token: abc\nmine: [1, 2]\n",

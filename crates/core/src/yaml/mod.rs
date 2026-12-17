@@ -9,7 +9,7 @@ mod parse;
 #[cfg(test)]
 mod tests;
 
-use crate::model::HttpRequest;
+use crate::model::{Document, HttpRequest};
 
 #[derive(Debug, Clone)]
 pub enum Value {
@@ -55,18 +55,18 @@ impl Value {
     }
 }
 
-pub fn read_request(src: &str) -> Result<HttpRequest, String> {
-    HttpRequest::from_value(&parse::parse(src)?.to_value())
+pub fn read<T: Document>(src: &str) -> Result<T, String> {
+    T::from_value(&parse::parse(src)?.to_value())
 }
 
 /// Returns `src` changed as little as possible so that it describes `new`.
-pub fn update_request(src: &str, new: &HttpRequest) -> Result<String, String> {
-    let old = read_request(src)?;
+pub fn update<T: Document>(src: &str, new: &T) -> Result<String, String> {
+    let old: T = read(src)?;
     if old == *new {
         return Ok(src.to_string());
     }
     let (old, target) = (old.to_value(), new.to_value());
-    let verified = |out: &String| read_request(out).is_ok_and(|r| r == *new);
+    let verified = |out: &String| read::<T>(out).is_ok_and(|r| r == *new);
     if let Ok(out) = edit::precise(src, &old, &target)
         && verified(&out)
     {
@@ -77,21 +77,43 @@ pub fn update_request(src: &str, new: &HttpRequest) -> Result<String, String> {
     {
         return Ok(out);
     }
-    Err("this change couldn't be saved without risking the rest of the file, so nothing was written".into())
+    Err(
+        "this change couldn't be saved without risking the rest of the file, so nothing was written"
+            .into(),
+    )
 }
 
-pub fn new_request(req: &HttpRequest) -> Result<String, String> {
-    let Value::Map(entries) = req.to_value() else {
+/// The text of a new file describing `doc`.
+pub fn create<T: Document>(doc: &T) -> Result<String, String> {
+    let Value::Map(entries) = doc.to_value() else {
         unreachable!()
     };
     let out: String = entries
         .iter()
         .map(|(k, v)| emit::entry(k, v, 0, "\n"))
         .collect();
-    if read_request(&out)? != *req {
+    if read::<T>(&out)? != *doc {
         return Err("generated file did not read back correctly".into());
     }
     Ok(out)
+}
+
+pub fn read_request(src: &str) -> Result<HttpRequest, String> {
+    read(src)
+}
+
+pub fn update_request(src: &str, new: &HttpRequest) -> Result<String, String> {
+    update(src, new)
+}
+
+pub fn new_request(req: &HttpRequest) -> Result<String, String> {
+    create(req)
+}
+
+/// Whether the text contains the markers git leaves behind in a conflicted file.
+pub fn has_conflict_markers(src: &str) -> bool {
+    let has = |marker: &str| src.lines().any(|l| l.starts_with(marker));
+    has("<<<<<<<") && has(">>>>>>>")
 }
 
 /// The `name` from a `project.yaml`, if it has one.

@@ -9,7 +9,11 @@ use std::{
 use serde::Serialize;
 use ts_rs::TS;
 
-use crate::{model::HttpRequest, yaml};
+use crate::{
+    model::{Document, HttpRequest, ScopeConfig},
+    vars::valid_environment_name,
+    yaml,
+};
 
 #[derive(Debug, Clone, Serialize, TS)]
 #[ts(export, export_to = "../../../src/lib/bindings/")]
@@ -17,6 +21,7 @@ use crate::{model::HttpRequest, yaml};
 pub struct Project {
     pub name: String,
     pub root: String,
+    pub environments: Vec<String>,
     pub tree: Vec<TreeNode>,
 }
 
@@ -40,6 +45,8 @@ pub struct TreeNode {
     pub kind: NodeKind,
     /// HTTP method, when the file could be read.
     pub method: Option<String>,
+    /// The file contains git conflict markers.
+    pub conflicted: bool,
     pub children: Vec<TreeNode>,
 }
 
@@ -50,6 +57,18 @@ pub struct LoadedRequest {
     pub request: HttpRequest,
     /// The file's exact text. Passed back when saving, to detect changes made elsewhere.
     pub source: String,
+    /// The file contains git conflict markers, so `request` is empty.
+    pub conflicted: bool,
+}
+
+/// A `project.yaml`, `_folder.yaml` or environment file.
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export, export_to = "../../../src/lib/bindings/")]
+#[serde(rename_all = "camelCase")]
+pub struct LoadedScope {
+    pub config: ScopeConfig,
+    /// Null if the file doesn't exist yet.
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -75,7 +94,12 @@ pub fn open(root: &Path) -> Result<Project, String> {
         return Err("this folder doesn't contain a project.yaml".into());
     }
     let text = fs::read_to_string(&file).map_err(io(&file))?;
-    let name = yaml::read_name(&text).map_err(|e| format!("project.yaml: {e}"))?;
+    // A conflicted project.yaml shouldn't stop you opening the project to look around.
+    let name = if yaml::has_conflict_markers(&text) {
+        None
+    } else {
+        yaml::read_name(&text).map_err(|e| format!("project.yaml: {e}"))?
+    };
     let requests = root.join("requests");
     Ok(Project {
         name: name.unwrap_or_else(|| {
@@ -85,12 +109,33 @@ pub fn open(root: &Path) -> Result<Project, String> {
                 .into()
         }),
         root: root.to_string_lossy().into(),
+        environments: environments(root)?,
         tree: if requests.is_dir() {
             scan(&requests, "")?
         } else {
             vec![]
         },
     })
+}
+
+fn environments(root: &Path) -> Result<Vec<String>, String> {
+    let dir = root.join("environments");
+    if !dir.is_dir() {
+        return Ok(vec![]);
+    }
+    let mut names = vec![];
+    for entry in fs::read_dir(&dir).map_err(io(&dir))? {
+        let entry = entry.map_err(io(&dir))?;
+        let file_name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(name) = file_name.strip_suffix(".yaml")
+            && valid_environment_name(name)
+            && entry.path().is_file()
+        {
+            names.push(name.to_string());
+        }
+    }
+    names.sort_by_key(|n| n.to_lowercase());
+    Ok(names)
 }
 
 fn scan(dir: &Path, prefix: &str) -> Result<Vec<TreeNode>, String> {
@@ -108,12 +153,14 @@ fn scan(dir: &Path, prefix: &str) -> Result<Vec<TreeNode>, String> {
         if file_name.starts_with('.') {
             continue;
         } else if kind.is_dir() {
+            let settings = fs::read_to_string(entry.path().join("_folder.yaml"));
             out.push(TreeNode {
                 children: scan(&entry.path(), &path)?,
                 name: file_name,
                 path,
                 kind: NodeKind::Folder,
                 method: None,
+                conflicted: settings.is_ok_and(|s| yaml::has_conflict_markers(&s)),
             });
         } else if kind.is_file() {
             let found = [
@@ -124,12 +171,10 @@ fn scan(dir: &Path, prefix: &str) -> Result<Vec<TreeNode>, String> {
             .into_iter()
             .find_map(|(suffix, kind)| Some((file_name.strip_suffix(suffix)?.to_string(), kind)));
             let Some((name, kind)) = found else { continue };
-            let method = (kind == NodeKind::Http)
-                .then(|| {
-                    fs::read_to_string(entry.path())
-                        .ok()
-                        .and_then(|s| yaml::read_request(&s).ok())
-                })
+            let text = fs::read_to_string(entry.path()).unwrap_or_default();
+            let conflicted = yaml::has_conflict_markers(&text);
+            let method = (kind == NodeKind::Http && !conflicted)
+                .then(|| yaml::read_request(&text).ok())
                 .flatten()
                 .map(|r| r.method);
             out.push(TreeNode {
@@ -137,6 +182,7 @@ fn scan(dir: &Path, prefix: &str) -> Result<Vec<TreeNode>, String> {
                 path,
                 kind,
                 method,
+                conflicted,
                 children: vec![],
             });
         }
@@ -177,47 +223,209 @@ fn resolve(root: &Path, path: &str) -> Result<PathBuf, String> {
 pub fn load(root: &Path, path: &str) -> Result<LoadedRequest, String> {
     let file = resolve(root, path)?;
     let source = fs::read_to_string(&file).map_err(io(&file))?;
-    let request = yaml::read_request(&source).map_err(|e| format!("{path}: {e}"))?;
-    Ok(LoadedRequest { request, source })
+    let conflicted = yaml::has_conflict_markers(&source);
+    let request = if conflicted {
+        HttpRequest::default()
+    } else {
+        yaml::read_request(&source).map_err(|e| format!("{path}: {e}"))?
+    };
+    Ok(LoadedRequest {
+        request,
+        source,
+        conflicted,
+    })
 }
 
-/// `base` is the text the caller loaded, or `None` to recreate a file that was deleted.
+/// `base` is the text the caller loaded, or `None` to create a file that doesn't exist.
+fn write<T: Document>(file: &Path, base: Option<&str>, doc: &T) -> Result<SaveResult, String> {
+    let disk = match fs::read_to_string(file) {
+        Ok(s) => Some(s),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(io(file)(e)),
+    };
+    if disk.as_deref() != base {
+        return Ok(SaveResult::Conflict { disk });
+    }
+    let source = match base {
+        Some(base) => yaml::update(base, doc)?,
+        None => yaml::create(doc)?,
+    };
+    if Some(source.as_str()) != base {
+        // Write beside the target and rename over it, so a crash can't leave half a file.
+        let dir = file.parent().expect("project files have a parent");
+        let mut tmp = tempfile::Builder::new()
+            .prefix(".fetchferret-")
+            .tempfile_in(dir)
+            .map_err(io(dir))?;
+        tmp.write_all(source.as_bytes()).map_err(io(file))?;
+        tmp.persist(file).map_err(|e| io(file)(e.error))?;
+    }
+    Ok(SaveResult::Saved { source })
+}
+
 pub fn save(
     root: &Path,
     path: &str,
     base: Option<&str>,
     request: &HttpRequest,
 ) -> Result<SaveResult, String> {
-    let file = resolve(root, path)?;
-    let disk = match fs::read_to_string(&file) {
-        Ok(s) => Some(s),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(io(&file)(e)),
-    };
-    if disk.as_deref() != base {
-        return Ok(SaveResult::Conflict { disk });
-    }
-    let source = match base {
-        Some(base) => yaml::update_request(base, request)?,
-        None => yaml::new_request(request)?,
-    };
-    if Some(source.as_str()) != base {
-        // Write beside the target and rename over it, so a crash can't leave half a file.
-        let dir = file.parent().expect("request files have a parent");
-        let mut tmp = tempfile::Builder::new()
-            .prefix(".fetchferret-")
-            .tempfile_in(dir)
-            .map_err(io(dir))?;
-        tmp.write_all(source.as_bytes()).map_err(io(&file))?;
-        tmp.persist(&file).map_err(|e| io(&file)(e.error))?;
-    }
-    Ok(SaveResult::Saved { source })
+    write(&resolve(root, path)?, base, request)
 }
 
-/// Saves `request` as a new file, never replacing an existing one.
-/// `name` may include folders: `orders/create-order`.
-pub fn create_request(root: &Path, name: &str, request: &HttpRequest) -> Result<String, String> {
+/// Only `project.yaml`, a folder's `_folder.yaml` and environment files can be addressed.
+fn resolve_scope(root: &Path, file: &str) -> Result<PathBuf, String> {
+    let plain = !file.contains(['\\', ':'])
+        && Path::new(file)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)));
+    let environment = file
+        .strip_prefix("environments/")
+        .and_then(|f| f.strip_suffix(".yaml"))
+        .is_some_and(valid_environment_name);
+    let folder = file.starts_with("requests/") && file.ends_with("/_folder.yaml");
+    if plain && (file == "project.yaml" || environment || folder) {
+        Ok(root.join(file))
+    } else {
+        Err(format!(
+            "`{file}` isn't a project, folder or environment file"
+        ))
+    }
+}
+
+pub fn load_scope(root: &Path, file: &str) -> Result<LoadedScope, String> {
+    let full = resolve_scope(root, file)?;
+    let source = match fs::read_to_string(&full) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(LoadedScope {
+                config: ScopeConfig::default(),
+                source: None,
+            });
+        }
+        Err(e) => return Err(io(&full)(e)),
+    };
+    if yaml::has_conflict_markers(&source) {
+        return Err(format!(
+            "{file} has merge conflicts. Resolve them in git first"
+        ));
+    }
+    Ok(LoadedScope {
+        config: yaml::read(&source).map_err(|e| format!("{file}: {e}"))?,
+        source: Some(source),
+    })
+}
+
+pub fn save_scope(
+    root: &Path,
+    file: &str,
+    base: Option<&str>,
+    config: &ScopeConfig,
+) -> Result<SaveResult, String> {
+    for decl in &config.vars {
+        if decl.secret && decl.value.is_some() {
+            return Err(format!(
+                "`{}` is a secret, so it can't have a value in the file",
+                decl.name
+            ));
+        }
+    }
+    write(&resolve_scope(root, file)?, base, config)
+}
+
+/// One file's worth of changes in [`save_scopes`].
+#[derive(Debug, Clone, serde::Deserialize, TS)]
+#[ts(export, export_to = "../../../src/lib/bindings/")]
+#[serde(rename_all = "camelCase")]
+pub struct ScopeChange {
+    pub file: String,
+    pub base: Option<String>,
+    pub config: ScopeConfig,
+}
+
+/// Saves edits that span several files, such as renaming a variable in every environment.
+/// Every file is checked before any is written, so a conflict in one leaves them all alone.
+pub fn save_scopes(root: &Path, changes: &[ScopeChange]) -> Result<(), String> {
+    for change in changes {
+        let full = resolve_scope(root, &change.file)?;
+        let disk = fs::read_to_string(&full).ok();
+        if disk != change.base {
+            return Err(format!(
+                "{} changed on disk while you were editing",
+                change.file
+            ));
+        }
+        match &change.base {
+            Some(base) => yaml::update(base, &change.config)?,
+            None => yaml::create(&change.config)?,
+        };
+    }
+    for change in changes {
+        let saved = save_scope(root, &change.file, change.base.as_deref(), &change.config)?;
+        if let SaveResult::Conflict { .. } = saved {
+            return Err(format!(
+                "{} changed on disk while you were editing",
+                change.file
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn create_environment(root: &Path, name: &str) -> Result<(), String> {
     let name = name.trim();
+    if name.eq_ignore_ascii_case("default") {
+        return Err("there's always a Default environment. Choose another name".into());
+    }
+    if !valid_environment_name(name) {
+        return Err("use letters, numbers, spaces, - or _".into());
+    }
+    let dir = root.join("environments");
+    fs::create_dir_all(&dir).map_err(io(&dir))?;
+    let file = dir.join(format!("{name}.yaml"));
+    fs::File::create_new(&file).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => format!("`{name}` already exists"),
+        _ => io(&file)(e),
+    })?;
+    Ok(())
+}
+
+/// `.env` files in the project that git would not ignore. Empty if this isn't a git repository
+/// or git isn't available.
+pub fn unignored_dotenv(root: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(root) else {
+        return vec![];
+    };
+    let mut found = vec![];
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let dotenv = name == ".env" || (name.starts_with(".env.") && !name.ends_with(".example"));
+        if !dotenv || !entry.path().is_file() {
+            continue;
+        }
+        let mut git = std::process::Command::new("git");
+        git.arg("-C")
+            .arg(root)
+            .args(["check-ignore", "-q", "--", &name]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            git.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        // Exit code 1 means "not ignored". 128 means this isn't a repository.
+        if git.output().is_ok_and(|o| o.status.code() == Some(1)) {
+            found.push(name);
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The file behind a request, for operations the caller performs itself (like moving it to the bin).
+pub fn request_file(root: &Path, path: &str) -> Result<PathBuf, String> {
+    resolve(root, path)
+}
+
+fn check_name(name: &str) -> Result<(), String> {
     let bad = |s: &str| {
         s.is_empty()
             || s.starts_with('.')
@@ -227,6 +435,35 @@ pub fn create_request(root: &Path, name: &str, request: &HttpRequest) -> Result<
     if name.split('/').any(bad) {
         return Err("use letters, numbers, spaces, - or _, with / between folders".into());
     }
+    Ok(())
+}
+
+/// Renames or moves an HTTP request, never replacing another. Returns the new path.
+pub fn rename_request(root: &Path, path: &str, new_name: &str) -> Result<String, String> {
+    let new_name = new_name.trim();
+    check_name(new_name)?;
+    let from = resolve(root, path)?;
+    let new_path = format!("{new_name}.http.yaml");
+    let to = resolve(root, &new_path)?;
+    if new_path == path {
+        return Ok(new_path);
+    }
+    // On a case-insensitive disk, `Login` "exists" when renaming `login` to it.
+    let only_case_changed = new_path.to_lowercase() == path.to_lowercase();
+    if to.exists() && !only_case_changed {
+        return Err(format!("`{new_name}` already exists"));
+    }
+    let dir = to.parent().expect("request files have a parent");
+    fs::create_dir_all(dir).map_err(io(dir))?;
+    fs::rename(&from, &to).map_err(io(&from))?;
+    Ok(new_path)
+}
+
+/// Saves `request` as a new file, never replacing an existing one.
+/// `name` may include folders: `orders/create-order`.
+pub fn create_request(root: &Path, name: &str, request: &HttpRequest) -> Result<String, String> {
+    let name = name.trim();
+    check_name(name)?;
     let path = format!("{name}.http.yaml");
     let file = resolve(root, &path)?;
     let text = yaml::new_request(request)?;
@@ -339,6 +576,127 @@ mod tests {
             save(&root, &path, None, &loaded.request).unwrap(),
             SaveResult::Saved { .. }
         ));
+    }
+
+    #[test]
+    fn rename_moves_the_file_and_keeps_its_contents() {
+        let (_d, root) = project();
+        let path = create_request(&root, "a", &blank()).unwrap();
+        let before = load(&root, &path).unwrap().source;
+        let new = rename_request(&root, &path, "users/b").unwrap();
+        assert_eq!(new, "users/b.http.yaml");
+        assert_eq!(load(&root, &new).unwrap().source, before);
+        assert!(load(&root, &path).is_err());
+    }
+
+    #[test]
+    fn rename_never_replaces_another_request() {
+        let (_d, root) = project();
+        let a = create_request(&root, "a", &blank()).unwrap();
+        create_request(&root, "b", &blank()).unwrap();
+        assert!(
+            rename_request(&root, &a, "b")
+                .unwrap_err()
+                .contains("already exists")
+        );
+        assert!(rename_request(&root, &a, "../b").is_err());
+    }
+
+    #[test]
+    fn conflicted_requests_are_flagged() {
+        let (_d, root) = project();
+        let text = "<<<<<<< HEAD\nurl: a\n=======\nurl: b\n>>>>>>> theirs\n";
+        fs::write(root.join("requests/c.http.yaml"), text).unwrap();
+        assert!(open(&root).unwrap().tree[0].conflicted);
+        assert!(load(&root, "c.http.yaml").unwrap().conflicted);
+    }
+
+    #[test]
+    fn environments_are_listed() {
+        let (_d, root) = project();
+        create_environment(&root, "staging").unwrap();
+        create_environment(&root, "local").unwrap();
+        assert_eq!(open(&root).unwrap().environments, ["local", "staging"]);
+    }
+
+    #[test]
+    fn a_folder_file_is_created_on_first_save() {
+        let (_d, root) = project();
+        create_request(&root, "orders/a", &blank()).unwrap();
+        let file = "requests/orders/_folder.yaml";
+        let mut scope = load_scope(&root, file).unwrap();
+        assert!(scope.source.is_none());
+        scope.config.auth = Some(crate::model::Auth::new("bearer", &[("token", "{{t}}")]));
+        save_scope(&root, file, None, &scope.config).unwrap();
+        assert_eq!(load_scope(&root, file).unwrap().config, scope.config);
+    }
+
+    #[test]
+    fn a_secret_with_a_value_cannot_be_saved() {
+        let (_d, root) = project();
+        let config = ScopeConfig {
+            vars: vec![crate::model::VarDecl {
+                name: "key".into(),
+                value: Some("hunter2".into()),
+                secret: true,
+                env: None,
+            }],
+            ..Default::default()
+        };
+        assert!(save_scope(&root, "environments/x.yaml", None, &config).is_err());
+        assert!(!root.join("environments/x.yaml").exists());
+    }
+
+    #[test]
+    fn a_conflict_in_one_file_stops_all_of_them_being_saved() {
+        let (_d, root) = project();
+        create_environment(&root, "local").unwrap();
+        let change = |file: &str, base: &str| ScopeChange {
+            file: file.into(),
+            base: Some(base.into()),
+            config: ScopeConfig {
+                vars: vec![crate::model::VarDecl {
+                    name: "a".into(),
+                    value: Some("1".into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        };
+        let project_before = fs::read_to_string(root.join("project.yaml")).unwrap();
+        let changes = [
+            change("project.yaml", &project_before),
+            change("environments/local.yaml", "stale"),
+        ];
+        assert!(
+            save_scopes(&root, &changes)
+                .unwrap_err()
+                .contains("local.yaml")
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("project.yaml")).unwrap(),
+            project_before
+        );
+    }
+
+    #[test]
+    fn default_is_a_reserved_environment_name() {
+        let (_d, root) = project();
+        assert!(create_environment(&root, "Default").is_err());
+    }
+
+    #[test]
+    fn only_scope_files_can_be_addressed() {
+        let (_d, root) = project();
+        for f in [
+            "../project.yaml",
+            "secrets.yaml",
+            "environments/../x.yaml",
+            ".env",
+            "requests/a.http.yaml",
+        ] {
+            assert!(load_scope(&root, f).is_err(), "{f}");
+        }
     }
 
     #[test]

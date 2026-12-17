@@ -9,4 +9,8 @@ path: string, kind: NodeKind,
 /**
  * HTTP method, when the file could be read.
  */
-method: string | null, children: Array<TreeNode>, };
+method: string | null, 
+/**
+ * The file contains git conflict markers.
+ */
+conflicted: boolean, children: Array<TreeNode>, };
