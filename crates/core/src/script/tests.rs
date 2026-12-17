@@ -58,10 +58,9 @@ impl Fixture {
                 console: Mutex::default(),
                 delay: Duration::ZERO,
             }),
-            limits: Limits {
-                cpu: Duration::from_millis(400),
-                ..Limits::default()
-            },
+            // The defaults, so that a slow machine doesn't fail a test that isn't about limits.
+            // Tests that are about a limit set a short one.
+            limits: Limits::default(),
             skip: Skip::Allowed,
             req: None,
             res: None,
@@ -75,6 +74,14 @@ impl Fixture {
         let full = self.dir.path().join(path);
         fs::create_dir_all(full.parent().unwrap()).unwrap();
         fs::write(full, text).unwrap();
+        self
+    }
+    fn cpu_limit(mut self, ms: u64) -> Self {
+        self.limits.cpu = Duration::from_millis(ms);
+        self
+    }
+    fn memory_limit(mut self, megabytes: usize) -> Self {
+        self.limits.memory = megabytes << 20;
         self
     }
     fn skip(mut self, skip: Skip) -> Self {
@@ -497,7 +504,7 @@ async fn skip_can_be_ignored_with_a_note_in_the_console() {
 #[tokio::test]
 async fn an_infinite_loop_is_stopped() {
     let t = Instant::now();
-    let o = Fixture::new().go("while (true) {}").await;
+    let o = Fixture::new().cpu_limit(400).go("while (true) {}").await;
     assert!(error(&o).contains("CPU time"), "{o:?}");
     assert!(t.elapsed() < Duration::from_secs(3));
 }
@@ -505,6 +512,7 @@ async fn an_infinite_loop_is_stopped() {
 #[tokio::test]
 async fn catching_cannot_stop_the_interruption() {
     let o = Fixture::new()
+        .cpu_limit(400)
         .go("while (true) { try { while (true) {} } catch {} }")
         .await;
     assert!(error(&o).contains("CPU time"), "{o:?}");
@@ -512,7 +520,9 @@ async fn catching_cannot_stop_the_interruption() {
 
 #[tokio::test]
 async fn waiting_for_the_network_does_not_use_up_the_cpu_budget() {
-    let f = Fixture::new().slow_requests(Duration::from_millis(900));
+    let f = Fixture::new()
+        .slow_requests(Duration::from_millis(900))
+        .cpu_limit(400);
     let o = f.go("await run('orders'); vars.set('done', 1)").await;
     assert_eq!(o.error, None);
     assert_eq!(f.get("done").as_deref(), Some("1"));
@@ -521,6 +531,7 @@ async fn waiting_for_the_network_does_not_use_up_the_cpu_budget() {
 #[tokio::test]
 async fn a_loop_after_an_await_is_still_stopped() {
     let o = Fixture::new()
+        .cpu_limit(400)
         .go("await run('orders'); while (true) {}")
         .await;
     assert!(error(&o).contains("CPU time"), "{o:?}");
@@ -530,6 +541,7 @@ async fn a_loop_after_an_await_is_still_stopped() {
 async fn a_catastrophic_regex_is_stopped() {
     let t = Instant::now();
     let o = Fixture::new()
+        .cpu_limit(400)
         .go("/^(a+)+$/.test('a'.repeat(40) + '!')")
         .await;
     assert!(o.error.is_some(), "{o:?}");
@@ -538,7 +550,9 @@ async fn a_catastrophic_regex_is_stopped() {
 
 #[tokio::test]
 async fn runaway_memory_is_stopped() {
+    // Plenty of CPU time, so it's the memory limit that stops it however slow the machine is.
     let o = Fixture::new()
+        .memory_limit(16)
         .go("const a = []; while (true) a.push('x'.repeat(100000))")
         .await;
     assert!(error(&o).contains("memory"), "{o:?}");
