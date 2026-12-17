@@ -7,3 +7,4 @@ src-tauri/gen/schemas/
 .env.*
 .DS_Store
 Thumbs.db
+temp/
