@@ -2,25 +2,29 @@
 
 mod variables;
 
-use std::{collections::HashMap, path::PathBuf, sync::Mutex};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 
 use fetchferret_core::{
-    http::{self, HttpResponse},
     model::HttpRequest,
     model::Param,
     model::ScopeConfig,
     project::{self, LoadedRequest, LoadedScope, Project, SaveResult, ScopeChange},
+    runner::{self, RunReport, Setup},
+    script::Cancel,
     vars::{Context, InheritedHeader, VariableInfo},
     yaml,
 };
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tauri::{AppHandle, Emitter, Manager, State};
-use tokio::sync::oneshot;
 
 #[derive(Default)]
 struct AppState {
     open: Mutex<Option<(PathBuf, RecommendedWatcher)>>,
-    in_flight: Mutex<HashMap<String, oneshot::Sender<()>>>,
+    in_flight: Mutex<HashMap<String, Arc<Cancel>>>,
 }
 
 impl AppState {
@@ -212,9 +216,12 @@ fn check_request(
     path: Option<String>,
     request: HttpRequest,
 ) -> Result<Option<String>, String> {
-    Ok(store
-        .prepare(&state.root()?, path.as_deref(), &request)
-        .err())
+    let root = state.root()?;
+    // A script that runs first may set the variables that are missing now.
+    if store.has_pre_scripts(&root, path.as_deref(), &request)? {
+        return Ok(None);
+    }
+    Ok(store.prepare(&root, path.as_deref(), &request).err())
 }
 
 #[tauri::command]
@@ -224,24 +231,44 @@ async fn send_request(
     id: String,
     path: Option<String>,
     request: HttpRequest,
-) -> Result<HttpResponse, String> {
+) -> Result<RunReport, String> {
     let root = state.root()?;
-    let request = store.prepare(&root, path.as_deref(), &request)?;
-    let (tx, rx) = oneshot::channel();
-    state.in_flight.lock().unwrap().insert(id.clone(), tx);
-    let result = tokio::select! {
-        r = http::send(&root, &request) => r,
-        _ = rx => Err("cancelled".into()),
-    };
+    let environment = store.environment(&root);
+    let cancel = Arc::new(Cancel::default());
+    state
+        .in_flight
+        .lock()
+        .unwrap()
+        .insert(id.clone(), cancel.clone());
+    let setup = Setup::new(
+        root.clone(),
+        environment.clone(),
+        variables::system(),
+        store.session(&root, environment.as_deref()),
+        cancel,
+    );
+    let report = runner::run(setup, path, request).await;
     state.in_flight.lock().unwrap().remove(&id);
-    result
+    Ok(report)
 }
 
 #[tauri::command]
 fn cancel_request(state: State<AppState>, id: String) {
-    if let Some(tx) = state.in_flight.lock().unwrap().remove(&id) {
-        let _ = tx.send(());
+    if let Some(cancel) = state.in_flight.lock().unwrap().remove(&id) {
+        cancel.cancel();
     }
+}
+
+/// Forgets a value that a script set.
+#[tauri::command]
+fn clear_script_value(
+    state: State<AppState>,
+    store: State<variables::Store>,
+    environment: Option<String>,
+    name: String,
+) -> Result<(), String> {
+    store.clear_script_value(&state.root()?, environment.as_deref(), &name);
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -279,6 +306,7 @@ pub fn run() {
             set_environment,
             list_variables,
             set_secret,
+            clear_script_value,
             check_request,
             inherited_headers,
             unignored_dotenv,

@@ -163,13 +163,25 @@
       {/if}
     {/if}
   {:else if section === "Pre" || section === "Post" || section === "Tests"}
-    <p class="note">Scripts are saved with the request, but won't run until milestone 4.</p>
+    <p class="note">
+      {#if section === "Pre"}
+        Runs before the request is sent, after the project's and folders' Pre scripts. Change the
+        request with <code>req</code>, or call <code>skip("reason")</code> to skip it when another
+        script runs it with <code>run()</code>.
+      {:else if section === "Post"}
+        Runs after the response arrives. Use <code>res</code> and
+        <code>vars.set("name", value)</code> to keep values for other requests.
+      {:else}
+        Checks on the response, written with <code>test("name", () =&gt; ...)</code> and
+        <code>expect(...)</code>.
+      {/if}
+    </p>
     {#if section === "Pre"}
-      <CodeEditor bind:value={tab.draft.scripts.pre} language="javascript" />
+      <CodeEditor bind:value={tab.draft.scripts.pre} language="javascript" script="pre" />
     {:else if section === "Post"}
-      <CodeEditor bind:value={tab.draft.scripts.post} language="javascript" />
+      <CodeEditor bind:value={tab.draft.scripts.post} language="javascript" script="post" />
     {:else}
-      <CodeEditor bind:value={tab.draft.scripts.tests} language="javascript" />
+      <CodeEditor bind:value={tab.draft.scripts.tests} language="javascript" script="tests" />
     {/if}
   {:else if section === "Settings"}
     <div class="settings">

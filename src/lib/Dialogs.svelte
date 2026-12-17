@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api } from "./api";
   import AuthEditor from "./AuthEditor.svelte";
+  import CodeEditor from "./CodeEditor.svelte";
   import type { ScopeConfig } from "./bindings/ScopeConfig";
   import Params from "./Params.svelte";
   import { store } from "./store.svelte";
@@ -112,7 +113,7 @@
         </p>
         {#if config}
           <nav>
-            {#each ["Headers", "Auth"] as s (s)}
+            {#each ["Headers", "Auth", "Pre", "Post"] as s (s)}
               <button type="button" class:selected={section === s} onclick={() => (section = s)}>
                 {s}
               </button>
@@ -121,11 +122,28 @@
           <div class="body">
             {#if section === "Headers"}
               <Params bind:items={config.headers} />
-            {:else}
+            {:else if section === "Auth"}
               <AuthEditor
                 bind:auth={config.auth}
                 inherit={dialog.file === "project.yaml" ? "Not set" : "Inherit"}
               />
+            {:else}
+              <p class="hint">
+                Runs {section === "Pre" ? "before" : "after"} the Pre or Post script of every request
+                {dialog.file === "project.yaml" ? "in the project" : "in this folder"}. A Pre script
+                that calls <code>await run("auth/login")</code> is how to log in automatically.
+              </p>
+              <div class="code">
+                {#if section === "Pre"}
+                  <CodeEditor bind:value={config.scripts.pre} language="javascript" script="pre" />
+                {:else}
+                  <CodeEditor
+                    bind:value={config.scripts.post}
+                    language="javascript"
+                    script="post"
+                  />
+                {/if}
+              </div>
             {/if}
           </div>
         {:else if !error}
@@ -172,6 +190,11 @@
     gap: 8px;
     min-height: 120px;
     overflow: auto;
+  }
+  .code {
+    display: flex;
+    flex-direction: column;
+    height: 260px;
   }
   h2 {
     margin: 0;

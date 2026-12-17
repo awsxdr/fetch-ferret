@@ -1,5 +1,7 @@
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import { api, type HttpRequest, type HttpResponse, type Project } from "./api";
+import type { ConsoleLine } from "./bindings/ConsoleLine";
+import type { TestResult } from "./bindings/TestResult";
 
 export interface Tab {
   /** Stable for the life of the tab, including when an untitled request gets a path. */
@@ -20,6 +22,8 @@ export interface Tab {
   gitConflict: boolean;
   response: HttpResponse | null;
   sendError: string | null;
+  tests: TestResult[];
+  console: ConsoleLine[];
   sending: string | null;
 }
 
@@ -190,6 +194,8 @@ class Store {
           loadError: null,
           response: null,
           sendError: null,
+          tests: [],
+          console: [],
           sending: null,
         });
       });
@@ -212,6 +218,8 @@ class Store {
       loadError: null,
       response: null,
       sendError: null,
+      tests: [],
+      console: [],
       sending: null,
     });
     this.activePath = path;
@@ -291,13 +299,21 @@ class Store {
   async send(tab: Tab) {
     if (tab.sending || tab.gitConflict) return;
     const id = crypto.randomUUID();
-    Object.assign(tab, { sending: id, sendError: null, response: null });
+    Object.assign(tab, { sending: id, sendError: null, response: null, tests: [], console: [] });
     try {
-      tab.response = await api.send(id, tab.untitled ? null : tab.path, copy(tab.draft));
+      const report = await api.send(id, tab.untitled ? null : tab.path, copy(tab.draft));
+      Object.assign(tab, {
+        response: report.response,
+        sendError: report.error,
+        tests: report.tests,
+        console: report.console,
+      });
     } catch (e) {
       tab.sendError = String(e);
     } finally {
       tab.sending = null;
+      // Scripts may have set variables.
+      this.changed();
     }
   }
 

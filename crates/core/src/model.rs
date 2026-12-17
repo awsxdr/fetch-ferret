@@ -257,6 +257,15 @@ pub struct VarDecl {
     pub secret: bool,
 }
 
+/// The scripts of a project or folder. They wrap every request inside it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../src/lib/bindings/")]
+#[serde(rename_all = "camelCase")]
+pub struct ScopeScripts {
+    pub pre: String,
+    pub post: String,
+}
+
 /// What `project.yaml`, a `_folder.yaml` or an environment file can define.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../src/lib/bindings/")]
@@ -265,6 +274,7 @@ pub struct ScopeConfig {
     pub vars: Vec<VarDecl>,
     pub headers: Vec<Param>,
     pub auth: Option<Auth>,
+    pub scripts: ScopeScripts,
 }
 
 /// A type that is stored as (part of) a YAML file.
@@ -311,10 +321,16 @@ impl Document for ScopeConfig {
             Some(x) if text(Some(x), "vars").is_ok_and(|t| t.is_empty()) => vec![],
             Some(_) => return Err("`vars` should be a mapping".into()),
         };
+        let sc = v.get("scripts");
+        let script = |k: &str| text(sc.and_then(|s| s.get(k)), k);
         Ok(Self {
             vars,
             headers: params(v.get("headers"), "headers")?,
             auth: auth(v.get("auth"))?,
+            scripts: ScopeScripts {
+                pre: script("pre")?,
+                post: script("post")?,
+            },
         })
     }
 
@@ -347,6 +363,14 @@ impl Document for ScopeConfig {
         }
         if let Some(a) = &self.auth {
             root.push(("auth".into(), a.to_value()));
+        }
+        let scripts: Vec<_> = [("pre", &self.scripts.pre), ("post", &self.scripts.post)]
+            .into_iter()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(k, v)| (k.to_string(), Value::str(v)))
+            .collect();
+        if !scripts.is_empty() {
+            root.push(("scripts".into(), Value::Map(scripts)));
         }
         Value::Map(root)
     }

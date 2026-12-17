@@ -34,6 +34,16 @@ impl Fixture {
         self.values.typed.insert(k.into(), v.into());
         self
     }
+    fn scripted(mut self, k: &str, v: &str) -> Self {
+        self.values.script.insert(k.into(), v.into());
+        self
+    }
+    fn resolve(&self, name: &str) -> Result<Option<String>, String> {
+        let lookup = |k: &str| self.system.get(k).cloned();
+        Context::load(self.dir.path(), None, self.env.as_deref(), &lookup)
+            .unwrap()
+            .resolve(name, &self.values)
+    }
     fn prepare_at(&self, path: Option<&str>, req: &HttpRequest) -> Result<HttpRequest, String> {
         let lookup = |k: &str| self.system.get(k).cloned();
         Context::load(self.dir.path(), path, self.env.as_deref(), &lookup)?
@@ -431,4 +441,87 @@ fn an_environment_name_cannot_escape_the_project() {
     let mut f = Fixture::new();
     f.env = Some("../../etc".into());
     assert!(f.url("x").is_err());
+}
+
+// Values set by scripts.
+#[test]
+fn a_script_value_beats_every_other_source() {
+    let f = layers(LINKED, OWN_VALUE)
+        .system("URL", "env")
+        .scripted("url", "scripted");
+    assert_eq!(f.url("{{url}}").unwrap(), "scripted");
+}
+#[test]
+fn a_script_value_beats_a_typed_secret() {
+    let f = layers(SECRET, "")
+        .typed("key", "typed")
+        .scripted("key", "scripted");
+    assert_eq!(f.url("{{key}}").unwrap(), "scripted");
+}
+#[test]
+fn an_undeclared_script_value_can_be_used_in_a_request() {
+    let f = Fixture::new().scripted("token", "abc");
+    assert_eq!(f.url("/{{token}}").unwrap(), "/abc");
+}
+#[test]
+fn a_script_value_is_used_exactly_as_set() {
+    let f = layers("vars:\n  other: x\n", "").scripted("token", "{{other}}");
+    assert_eq!(f.url("{{token}}").unwrap(), "{{other}}");
+}
+#[test]
+fn a_script_value_is_reported_as_the_source() {
+    let f = layers(LINKED, "").scripted("url", "scripted");
+    let info = &f.describe()[0];
+    assert_eq!(info.source, Some(Source::Script));
+    assert_eq!(info.value.as_deref(), Some("scripted"));
+    assert!(info.declared);
+}
+#[test]
+fn a_script_value_for_a_secret_stays_hidden() {
+    let f = layers(SECRET, "").scripted("key", "scripted");
+    assert_eq!(f.describe()[0].value, None);
+}
+#[test]
+fn undeclared_script_values_are_listed_after_the_declared_variables() {
+    let f = layers("vars:\n  b: 1\n", "")
+        .scripted("zeta", "1")
+        .scripted("alpha", "2");
+    let names: Vec<_> = f
+        .describe()
+        .into_iter()
+        .map(|v| (v.name, v.declared))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("b".into(), true),
+            ("alpha".into(), false),
+            ("zeta".into(), false)
+        ]
+    );
+}
+
+// Reading a variable from a script.
+#[test]
+fn resolve_expands_nested_variables() {
+    let f = layers("vars:\n  base: http://x\n  url: \"{{base}}/v1\"\n", "");
+    assert_eq!(f.resolve("url").unwrap().as_deref(), Some("http://x/v1"));
+}
+#[test]
+fn resolve_returns_nothing_for_an_unknown_variable() {
+    assert_eq!(Fixture::new().resolve("nope").unwrap(), None);
+}
+#[test]
+fn resolve_returns_nothing_for_a_secret_with_no_value() {
+    assert_eq!(layers(SECRET, "").resolve("key").unwrap(), None);
+}
+#[test]
+fn resolve_reports_what_a_nested_reference_is_missing() {
+    let f = layers("vars:\n  url: \"{{base}}/v1\"\n", "");
+    assert!(f.resolve("url").unwrap_err().contains("base"));
+}
+#[test]
+fn resolve_supports_built_ins() {
+    let uuid = Fixture::new().resolve("$uuid").unwrap().unwrap();
+    assert_eq!(uuid.len(), 36);
 }

@@ -1,17 +1,18 @@
-//! The selected environment, and secrets typed in this session.
+//! The selected environment, and the values held for the session.
 //!
-//! The selected environment is persisted in the app's data folder. Typed secrets are only
-//! ever held in memory.
+//! The selected environment is persisted in the app's data folder. Typed secrets and values set
+//! by scripts are only ever held in memory.
 
 use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 
 use fetchferret_core::{
     model::HttpRequest,
+    runner::SystemEnv,
     vars::{Context, Values, VariableInfo},
 };
 use serde::{Deserialize, Serialize};
@@ -24,8 +25,9 @@ struct ProjectData {
 #[derive(Default)]
 struct Inner {
     projects: HashMap<String, ProjectData>,
-    /// Typed secrets, by project and environment (None is Default). Never serialised.
-    secrets: HashMap<(String, Option<String>), HashMap<String, String>>,
+    /// Typed secrets and script-set values, by project and environment (None is Default).
+    /// Never serialised.
+    session: HashMap<(String, Option<String>), Arc<Mutex<Values>>>,
 }
 
 pub struct Store {
@@ -35,6 +37,10 @@ pub struct Store {
 
 fn system_env(name: &str) -> Option<String> {
     std::env::var(name).ok()
+}
+
+pub fn system() -> SystemEnv {
+    Arc::new(system_env)
 }
 
 fn key(root: &Path) -> String {
@@ -84,12 +90,32 @@ impl Store {
         self.persist(&inner)
     }
 
-    fn values(&self, root: &Path, environment: Option<&str>) -> Values {
-        let inner = self.inner.lock().unwrap();
+    /// The values held for an environment. Scripts change them while a request is running.
+    pub fn session(&self, root: &Path, environment: Option<&str>) -> Arc<Mutex<Values>> {
+        let mut inner = self.inner.lock().unwrap();
         let id = (key(root), environment.map(String::from));
-        Values {
-            typed: inner.secrets.get(&id).cloned().unwrap_or_default(),
+        inner.session.entry(id).or_default().clone()
+    }
+
+    fn values(&self, root: &Path, environment: Option<&str>) -> Values {
+        self.session(root, environment).lock().unwrap().clone()
+    }
+
+    /// Whether any script that runs before the request is sent might set variables.
+    pub fn has_pre_scripts(
+        &self,
+        root: &Path,
+        path: Option<&str>,
+        request: &HttpRequest,
+    ) -> Result<bool, String> {
+        if !request.scripts.pre.trim().is_empty() {
+            return Ok(true);
         }
+        let context = Context::load(root, path, None, &system_env)?;
+        Ok(context
+            .scope_scripts()
+            .iter()
+            .any(|(_, scripts)| !scripts.pre.trim().is_empty()))
     }
 
     pub fn prepare(
@@ -128,14 +154,22 @@ impl Store {
         {
             return Err(format!("`{name}` isn't a secret variable"));
         }
-        let mut inner = self.inner.lock().unwrap();
-        let id = (key(root), environment.map(String::from));
-        let secrets = inner.secrets.entry(id).or_default();
+        let session = self.session(root, environment);
+        let mut values = session.lock().unwrap();
         match value {
-            Some(v) => secrets.insert(name.to_string(), v),
-            None => secrets.remove(name),
+            Some(v) => values.typed.insert(name.to_string(), v),
+            None => values.typed.remove(name),
         };
         Ok(())
+    }
+
+    /// Forgets a value that a script set, so the variable goes back to its normal sources.
+    pub fn clear_script_value(&self, root: &Path, environment: Option<&str>, name: &str) {
+        self.session(root, environment)
+            .lock()
+            .unwrap()
+            .script
+            .remove(name);
     }
 }
 

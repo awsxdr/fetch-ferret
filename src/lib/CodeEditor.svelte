@@ -1,25 +1,50 @@
 <script lang="ts">
-  import { javascript } from "@codemirror/lang-javascript";
+  import { acceptCompletion, type CompletionContext } from "@codemirror/autocomplete";
+  import { indentLess, indentMore, temporarilySetTabFocusMode } from "@codemirror/commands";
+  import { javascript, javascriptLanguage } from "@codemirror/lang-javascript";
   import { json } from "@codemirror/lang-json";
   import { xml } from "@codemirror/lang-xml";
   import { Compartment, EditorState } from "@codemirror/state";
   import { oneDark } from "@codemirror/theme-one-dark";
   import { basicSetup, EditorView } from "codemirror";
+  import { keymap } from "@codemirror/view";
+  import { suggest, type ScriptKind } from "./scriptApi";
 
   interface Props {
     value: string;
     language?: string;
     readonly?: boolean;
+    /** Which script this is, so that autocomplete only offers what it can use. */
+    script?: ScriptKind;
   }
-  let { value = $bindable(), language = "text", readonly = false }: Props = $props();
+  let { value = $bindable(), language = "text", readonly = false, script }: Props = $props();
 
   let view: EditorView | undefined;
   const lang = new Compartment();
+  function complete(context: CompletionContext) {
+    const line = context.state.doc.lineAt(context.pos);
+    const before = line.text.slice(0, context.pos - line.from);
+    const found = suggest(before, script ?? "post");
+    // Without a prefix or a dot to go on, wait until it's asked for with Ctrl+Space.
+    const wanted = context.explicit || found?.replace || before.endsWith(".");
+    if (!found || !wanted) return null;
+    return { from: context.pos - found.replace, options: found.options, validFor: /^\w*$/ };
+  }
   const extension = () =>
     language === "json"
       ? json()
       : language === "javascript"
-        ? javascript()
+        ? [
+            javascript(),
+            javascriptLanguage.data.of({ autocomplete: complete }),
+            // Tab indents in scripts. Escape then Tab, or Ctrl+M, moves focus on instead, so
+            // keyboard users aren't trapped. Escape only gets here once the suggestion list, which
+            // has its own Escape, is closed.
+            keymap.of([
+              { key: "Tab", run: indentMore, shift: indentLess },
+              { key: "Escape", run: temporarilySetTabFocusMode },
+            ]),
+          ]
         : language === "xml"
           ? xml()
           : [];
@@ -32,6 +57,9 @@
         doc: value,
         extensions: [
           basicSetup,
+          // Tab accepts a suggestion while the list is open. Otherwise it isn't handled here, so
+          // it moves focus on as usual, unless the language adds its own use for it.
+          keymap.of([{ key: "Tab", run: acceptCompletion }]),
           lang.of(extension()),
           dark ? oneDark : [],
           EditorState.readOnly.of(readonly),

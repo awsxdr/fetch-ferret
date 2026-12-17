@@ -5,5 +5,7 @@
 pub mod http;
 pub mod model;
 pub mod project;
+pub mod runner;
+pub mod script;
 pub mod vars;
 pub mod yaml;

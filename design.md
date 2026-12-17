@@ -285,7 +285,7 @@ Folders can set headers and auth, but don't define variables.
 
 ### 5.2 Resolving
 
-For a normal variable, the first of these that has a value wins:
+A value that a script has set this session beats everything below, for secrets and normal variables alike (see 5.4). Otherwise, for a normal variable, the first of these that has a value wins:
 
 1. The env var linked by the selected environment
 2. The selected environment's value
@@ -311,7 +311,7 @@ Typed values belong to one environment. This includes, later, tokens obtained by
 
 A script can set a variable that isn't declared. It's usable by later requests, is never persisted, and is gone when the app closes. The UI lists these separately, each with a **Declare** button that adds it to the Default environment, with the option to mark it secret.
 
-Non-secret values set by scripts for declared variables are persisted on this machine, per environment, and are shown in the UI with a way to clear them. How they sit alongside the sources above is to be designed in milestone 4.
+Values set by scripts are never persisted, whether or not the variable is declared or secret: they live in memory and are gone when the app closes. A script-set value applies to the selected environment only (so logging in to staging doesn't give production a token), takes precedence over every other source, and never touches project files, so running a request never creates a git diff. The Variables dialog lists these values under "Set by scripts", each with a Clear button, so it's always clear why an edited value isn't taking effect.
 
 ### 5.5 `.env` files
 
@@ -348,21 +348,42 @@ Folders and the project can have Pre and Post scripts, which wrap every request 
 7. Project `post`
 8. Request `tests`
 
-### 6.2 API sketch
+### 6.2 The script API
 
 | Object | Purpose |
 |---|---|
-| `req` | Method, URL, headers, body. Mutable in `pre`. |
-| `res` | Status, headers, timings, `text()`, `json()`. Available in `post` and `tests`. |
-| `vars` | `get`, `set`, `unset` runtime variables. |
-| `env` | Read-only access to the selected environment. |
-| `run` | Execute another saved request. See 6.4. |
-| `skip` | Skip this request, with an optional reason. See 6.4. |
-| `test`, `expect` | Named tests with Jest-style assertions. |
-| `crypto` | Hashing, HMAC, base64, for request signing. |
-| `console` | Output goes to a console panel in the app. |
+| `req` | The request: `method`, `url`, `query`, `headers` (objects) and `body` (text). Changes made in a Pre script are sent. In Post and Tests it's the request as it was sent, and changes are ignored. |
+| `res` | `status`, `statusText`, `ok`, `headers` (lower-case names), `header(name)`, `time`, `size`, `text()`, `json()`. Available in Post and Tests. |
+| `vars` | `get(name)`, `set(name, value)`, `unset(name)`. See below. |
+| `env` | `env.name`: the selected environment, or `Default`. |
+| `run(path)` | Execute another saved request. See 6.4. |
+| `skip(reason)` | Skip this request. See 6.4. |
+| `test(name, fn)`, `expect(value)` | Named tests with Jest-style assertions. `fn` can be async. |
+| `crypto` | `hash(alg, text, enc)`, `hmac(alg, key, text, enc)`, `base64Encode`, `base64Decode`, `randomUUID()`. Algorithms are `md5`, `sha1`, `sha256` and `sha512`; encodings are `hex` (the default), `base64` and `base64url`. |
+| `console` | `log`, `info`, `debug`, `warn` and `error`. Output goes to the Console tab of the response pane, labelled with the script that wrote it. |
 
-Shared code is imported from the project: `import { sign } from "scripts/signing.js"`.
+The script editors autocomplete all of this, including `res.` members and `expect(...).` matchers. They only offer what the script can use: no `res` in a Pre script, and `skip` only in Pre. The list lives in `src/lib/scriptApi.ts` and needs updating with the API.
+
+In script editors, Tab accepts a suggestion while the list is open and otherwise indents, with Shift+Tab to outdent. To leave the editor with the keyboard, press Escape and then Tab, or press Ctrl+M to turn Tab-moves-focus on or off. This keeps Tab-to-indent from being a keyboard trap. In other editors, such as request bodies, Tab moves focus as usual. There's deliberately no on-screen hint yet.
+
+Shared code is imported from the project: `import { sign } from "scripts/signing.js"`. Files in `scripts/` can import each other with relative paths. Nothing outside `scripts/` can be imported.
+
+`expect` has `toBe`, `toEqual`, `toBeTruthy`, `toBeFalsy`, `toBeNull`, `toBeUndefined`, `toBeDefined`, `toBeGreaterThan`, `toBeGreaterThanOrEqual`, `toBeLessThan`, `toBeLessThanOrEqual`, `toContain`, `toHaveLength`, `toMatch`, `toHaveProperty`, `toMatchObject` and `toThrow`, each also available after `.not`.
+
+**`vars`**
+
+- `vars.get(name)` returns the value a request would get, with nested `{{variables}}` expanded, following the normal resolution order (section 5.2). It returns `undefined` if nothing has a value, and throws if a nested reference can't be resolved. Secrets are readable.
+- `vars.set(name, value)` stores text. Numbers and booleans are converted; `undefined`, `null` and objects are refused with an error, rather than quietly storing `"undefined"` or `"[object Object]"`. Use `JSON.stringify` for structured data.
+- `vars.unset(name)` removes a value that a script set, so the variable goes back to its normal sources. It's the script equivalent of the Clear button.
+- Values set by scripts are never persisted, whatever kind of variable they are. They apply to the selected environment only, win over every other source, and never touch project files. They're listed in the Variables dialog as "Set by scripts", with a Clear button, and a Declare button for variables the project doesn't declare.
+
+**What `req` holds in a Pre script**
+
+`req` is the request as written, with `{{variables}}` unexpanded, and without the headers and auth it inherits from the project and folders. Variables are only substituted after every Pre script has run, so that a Pre script can set a variable the request uses. Setting a header in `req.headers` overrides an inherited header with the same name. Anything a script leaves alone is saved exactly as it was, so a script that adds one header doesn't reorder the rest. Disabled headers and parameters aren't shown to scripts. Form, multipart and file bodies aren't exposed.
+
+**Errors**
+
+A script error names the script and line, such as `request pre:3`. A failing Pre script stops the request before it's sent. A failing Post script keeps the response and stops later scripts, including Tests. Console output and test results up to the failure are always kept. A rejected promise that nothing handles is an error.
 
 ### 6.3 Tests for streaming requests
 
@@ -402,7 +423,7 @@ The path is relative to `requests/`, without the type suffix: `run("auth/login")
 
 `run()` always resolves to an object with a `skipped` boolean. If the request skipped itself, that object has `skipped: true` and the `reason`, and no response fields.
 
-A request can call `skip(reason)` from its Pre script. This only takes effect when the request is being run by something else; pressing Send on it directly always sends it. A skipped request is not sent, its Post script doesn't run, and it doesn't count as a failure.
+A request can call `skip(reason)` from its Pre script, or from a folder's or the project's. This only takes effect when the request is being run by something else; pressing Send on it directly always sends it, the script carries on, and the console notes that `skip()` was ignored. In a Post or Tests script it does nothing. A skipped request is not sent, its Post script doesn't run, and it doesn't count as a failure.
 
 ```yaml
 scripts:
@@ -412,7 +433,18 @@ scripts:
     vars.set("accessToken", res.json().access_token);
 ```
 
-In v1, this is how auth is automated: a folder's Pre script calls `await run("auth/login")`. If `login` itself inherits that Pre script, the nested call to `login` must be detected and ignored so it doesn't recurse.
+In v1, this is how auth is automated: a folder's Pre script calls `await run("auth/login")`. If `login` itself inherits that Pre script, its nested call to `login` is detected and returns `{ skipped: true, reason: "it's already running" }`, so it doesn't recurse. The same applies to any request that is already running further up the chain, so requests that call each other stop going round. Calls nested more than 8 deep are an error.
+
+The project's and folders' Pre and Post scripts run for the called request as well. Its console output and tests are labelled with its path, such as `auth/login: request post`. If the called request fails, `run()` throws an error that names it, and the caller fails unless it catches that.
+
+```yaml
+# requests/_folder.yaml
+scripts:
+  pre: |
+    await run("auth/login");
+    const token = vars.get("token");
+    if (token) req.headers["Authorization"] = "Bearer " + token;
+```
 
 ### 6.5 End-to-end tests (v2)
 
@@ -453,7 +485,13 @@ Each script gets its own thread, QuickJS runtime and context, via `rquickjs`. A 
 
 This was validated by a spike (2026-12-17) on Windows with `rquickjs` 0.15.0, covering all of the above plus memory limits, infinite recursion, catastrophic regexes, cancellation, buffered `socket.expect()` and isolation between scripts. Overhead was about 0.45 ms per script, including creating the thread and runtime.
 
-Not covered by the spike, and needing tests in milestone 4: mutating `req`, `console`, `crypto`, relative imports between files in `scripts/`, and recursion detection for `run()`.
+Milestone 4 built this, and added tests for what the spike didn't cover: mutating `req`, `console`, `crypto`, relative imports between files in `scripts/` and recursion detection for `run()`.
+
+Limits are 5 seconds of CPU time, 64 MB of memory and, as a backstop for a script that waits on something that never happens, 10 minutes overall. They aren't configurable yet. Console output is cut off after 2000 lines per script. Pressing Cancel stops a run, including a script that is waiting.
+
+Console output is passed up as each line is written, so output from a script and from the requests it runs stays in the order it happened. Tests are reported in the order they were registered.
+
+The "unresolved variables" notice under the URL bar can't tell whether a missing variable will be set by a Pre script, so it stays quiet when the request, its folders or the project have one.
 
 ## 7. Architecture
 
@@ -536,7 +574,7 @@ Milestone 0 is repository and tooling setup. Each milestone after it ends with s
 1. **Spike.** Prove comment-preserving YAML round-trips and QuickJS embedding. *Done: see sections 4.4 and 6.7.*
 2. **HTTP client.** Open a folder, edit and send requests, save to disk, file watching. *Done.*
 3. **Variables.** Environments, secrets, `.env` files, inheritance, auth types except OAuth 2. Also renaming and deleting requests, and flagging merge conflicts. *Done.*
-4. **Scripting.** Pre, Post and Tests scripts, `run`, `skip`, console.
+4. **Scripting.** Pre, Post and Tests scripts, `run`, `skip`, console. *Done.*
 5. **Streaming.** SSE and WebSockets, including the event log and `socket` test API.
 6. **Daily driver.** History, cookies, proxy and certs, OAuth 2, curl in/out, Postman import. **This completes v1.**
 7. **v2**, in an order to be decided after using v1 for a while.
@@ -572,7 +610,8 @@ All made 2026-12-17.
 - **Scripts are stored inline in the request file**, to keep everything about a request together. Shared code still goes in `scripts/`.
 - **`secret` is a single flag, and secrets are never persisted by the app.** They come from environment variables or `.env` files, or are typed in (or set by a script) each session. No keychain.
 - **Every variable is declared in the Default environment**, and other environments override its value, its env var link, or both. There are no folder variables or app-managed per-machine overrides.
-- **Scripts can set undeclared variables**, which are not persisted and can be converted to declared ones from the UI.
+- **Scripts can set undeclared variables**, which can be converted to declared ones from the UI.
+- **Nothing a script sets is persisted.** Script-set values live in memory, per environment, win over every other source, and are listed with a Clear button in the Variables dialog.
 - **`.env` files are supported** as a variable source.
 - **UI framework is Svelte 5.**
 - **Windows first**, with macOS and Linux following.

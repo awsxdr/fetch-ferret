@@ -20,7 +20,7 @@ use serde::Serialize;
 use ts_rs::TS;
 
 use crate::{
-    model::{Auth, HttpRequest, Param, ScopeConfig, VarDecl},
+    model::{Auth, HttpRequest, Param, ScopeConfig, ScopeScripts, VarDecl},
     yaml,
 };
 
@@ -29,6 +29,9 @@ use crate::{
 pub struct Values {
     /// Secrets typed in this session. Memory only.
     pub typed: HashMap<String, String>,
+    /// Set by scripts in this session. Memory only. They win over every other source, and
+    /// needn't be declared.
+    pub script: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -36,8 +39,15 @@ pub struct Values {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Source {
     Typed,
-    SystemEnv { name: String },
-    DotEnv { name: String, file: String },
+    /// Set by a script this session.
+    Script,
+    SystemEnv {
+        name: String,
+    },
+    DotEnv {
+        name: String,
+        file: String,
+    },
     File,
 }
 
@@ -46,6 +56,8 @@ pub enum Source {
 #[serde(rename_all = "camelCase")]
 pub struct VariableInfo {
     pub name: String,
+    /// False for a variable a script has set that the project doesn't declare.
+    pub declared: bool,
     pub secret: bool,
     /// Null if no source has a value.
     pub source: Option<Source>,
@@ -71,13 +83,13 @@ pub struct InheritedHeader {
     pub file: String,
 }
 
-pub struct Context<'a> {
+pub struct Context {
     /// Project first, then folders from outermost to innermost, each with its file.
     scopes: Vec<(String, ScopeConfig)>,
     variables: BTreeMap<String, Variable>,
-    /// Highest priority first.
-    dotenv: Vec<(String, HashMap<String, String>)>,
-    system: &'a dyn Fn(&str) -> Option<String>,
+    /// What every env var that a variable links to holds right now. Read when the context is
+    /// loaded, so a context is plain data and can be shared between threads.
+    linked: HashMap<String, (String, Source)>,
 }
 
 fn read_scope(root: &Path, file: &str) -> Result<Option<ScopeConfig>, String> {
@@ -100,13 +112,13 @@ pub fn valid_environment_name(name: &str) -> bool {
         && !name.contains(['/', '\\', ':', '<', '>', '"', '|', '?', '*'])
 }
 
-impl<'a> Context<'a> {
+impl Context {
     /// `path` is the request's path within `requests/`, or `None` for an unsaved request.
     pub fn load(
         root: &Path,
         path: Option<&str>,
         environment: Option<&str>,
-        system: &'a dyn Fn(&str) -> Option<String>,
+        system: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Self, String> {
         let mut files = vec!["project.yaml".to_string()];
         if let Some(path) = path {
@@ -174,25 +186,48 @@ impl<'a> Context<'a> {
             dotenv.push((file, values));
         }
 
+        // System first, then `.env.<environment>`, then `.env`.
+        let read = |name: &str| -> Option<(String, Source)> {
+            let name = name.to_string();
+            if let Some(value) = system(&name) {
+                return Some((value, Source::SystemEnv { name }));
+            }
+            dotenv.iter().find_map(|(file, vars)| {
+                let value = vars.get(&name)?.clone();
+                let (file, name) = (file.clone(), name.clone());
+                Some((value, Source::DotEnv { name, file }))
+            })
+        };
+        let mut linked = HashMap::new();
+        for variable in variables.values() {
+            let links = [Some(&variable.default), variable.overrides.as_ref()]
+                .into_iter()
+                .flatten()
+                .filter_map(|d| d.env.as_deref());
+            for name in links {
+                if let Some(found) = read(name) {
+                    linked.insert(name.to_string(), found);
+                }
+            }
+        }
+
         Ok(Self {
             scopes,
             variables,
-            dotenv,
-            system,
+            linked,
         })
     }
 
     fn read_env(&self, name: &str) -> Option<(String, Source)> {
-        let name = name.to_string();
-        if let Some(value) = (self.system)(&name) {
-            return Some((value, Source::SystemEnv { name }));
+        self.linked.get(name).cloned()
+    }
+
+    /// Where a name gets its value, declared or not.
+    fn find(&self, name: &str, values: &Values) -> Option<(String, Source)> {
+        if let Some(value) = values.script.get(name) {
+            return Some((value.clone(), Source::Script));
         }
-        self.dotenv.iter().find_map(|(file, vars)| {
-            let file = file.clone();
-            let value = vars.get(&name)?.clone();
-            let name = name.clone();
-            Some((value, Source::DotEnv { name, file }))
-        })
+        self.lookup(self.variables.get(name)?, values)
     }
 
     fn lookup(&self, variable: &Variable, values: &Values) -> Option<(String, Source)> {
@@ -223,19 +258,51 @@ impl<'a> Context<'a> {
     }
 
     pub fn describe(&self, values: &Values) -> Vec<VariableInfo> {
-        self.variables
-            .values()
-            .map(|variable| {
-                let found = self.lookup(variable, values);
-                let secret = variable.default.secret;
-                VariableInfo {
-                    name: variable.default.name.clone(),
-                    secret,
-                    source: found.as_ref().map(|f| f.1.clone()),
-                    value: found.filter(|_| !secret).map(|f| f.0),
-                }
+        let declared = self.variables.values().map(|variable| {
+            let found = self.find(&variable.default.name, values);
+            let secret = variable.default.secret;
+            VariableInfo {
+                name: variable.default.name.clone(),
+                declared: true,
+                secret,
+                source: found.as_ref().map(|f| f.1.clone()),
+                value: found.filter(|_| !secret).map(|f| f.0),
+            }
+        });
+        let mut undeclared: Vec<_> = values
+            .script
+            .iter()
+            .filter(|(name, _)| !self.variables.contains_key(*name))
+            .map(|(name, value)| VariableInfo {
+                name: name.clone(),
+                declared: false,
+                secret: false,
+                source: Some(Source::Script),
+                value: Some(value.clone()),
             })
-            .collect()
+            .collect();
+        undeclared.sort_by(|a, b| a.name.cmp(&b.name));
+        declared.chain(undeclared).collect()
+    }
+
+    /// The value a request would get for `name`, with nested variables expanded. `None` if
+    /// nothing has a value for it.
+    pub fn resolve(&self, name: &str, values: &Values) -> Result<Option<String>, String> {
+        if let Some(value) = built_in(name) {
+            return Ok(Some(value));
+        }
+        let Some((value, source)) = self.find(name, values) else {
+            return Ok(None);
+        };
+        if source != Source::File {
+            return Ok(Some(value));
+        }
+        let mut missing = vec![];
+        let out = self.expand(&value, values, &mut vec![name.to_string()], &mut missing)?;
+        match missing.is_empty() {
+            true => Ok(Some(out)),
+            false => Err(format!("unresolved variables: {}", missing.join(", "))),
+        }
     }
 
     fn expand(
@@ -262,11 +329,7 @@ impl<'a> Context<'a> {
                 out += &value;
                 continue;
             }
-            let found = self
-                .variables
-                .get(name)
-                .and_then(|variable| self.lookup(variable, values));
-            match found {
+            match self.find(name, values) {
                 // Only values written by hand are templates. Anything from a secret or the
                 // environment is used exactly as it is.
                 Some((value, Source::File)) => {
@@ -314,6 +377,22 @@ impl<'a> Context<'a> {
                     value: h.value.clone(),
                     file: file?.to_string(),
                 })
+            })
+            .collect()
+    }
+
+    /// The project's and folders' scripts, outermost first. Each has a name for error messages,
+    /// such as `project` or `orders folder`.
+    pub fn scope_scripts(&self) -> Vec<(String, &ScopeScripts)> {
+        self.scopes
+            .iter()
+            .map(|(file, scope)| {
+                let name = match file.strip_suffix("/_folder.yaml") {
+                    Some("requests") => "requests folder".to_string(),
+                    Some(dir) => format!("{} folder", dir.trim_start_matches("requests/")),
+                    None => "project".to_string(),
+                };
+                (name, &scope.scripts)
             })
             .collect()
     }

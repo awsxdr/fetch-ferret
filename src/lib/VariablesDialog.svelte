@@ -68,6 +68,19 @@
     return found;
   });
 
+  /** Values that scripts have set in this environment this session. */
+  const scripted = $derived(infos.filter((i) => i.source?.kind === "script"));
+
+  async function clearScripted(name: string) {
+    error = null;
+    try {
+      await api.clearScriptValue(editing || null, name);
+      store.changed();
+    } catch (e) {
+      error = String(e);
+    }
+  }
+
   const override = (name: string) => files[editing].config.vars.find((v) => v.name === name);
 
   function setOverride(name: string, key: "value" | "env", value: string | null) {
@@ -180,6 +193,8 @@
     switch (info.source?.kind) {
       case "typed":
         return "typed this session";
+      case "script":
+        return "set by a script";
       case "systemEnv":
         return `from ${info.source.name}`;
       case "dotEnv":
@@ -359,6 +374,31 @@
           <button onclick={() => add()}>+ Add variable</button>
         </div>
 
+        {#if scripted.length}
+          <div class="scripted" aria-label="Set by scripts">
+            <h4>Set by scripts</h4>
+            <p class="muted">
+              These win over everything above until you clear them, and are forgotten when the app
+              closes.
+            </p>
+            {#each scripted as info (info.name)}
+              <div class="scripted-row" data-scripted={info.name}>
+                <code>{info.name}</code>
+                <span class="value">{info.secret ? "••••••" : info.value}</span>
+                <span class="muted">{info.declared ? "" : "not declared"}</span>
+                {#if !info.declared}
+                  <button title="Add it to the variables above" onclick={() => add(info.name)}>
+                    Declare
+                  </button>
+                {:else}
+                  <span></span>
+                {/if}
+                <button onclick={() => clearScripted(info.name)}>Clear</button>
+              </div>
+            {/each}
+          </div>
+        {/if}
+
         {#each orphans as orphan (orphan.name)}
           <div class="orphan">
             <span>
@@ -514,6 +554,26 @@
   }
   .masked {
     font-family: var(--mono);
+  }
+  .scripted {
+    display: grid;
+    gap: 6px;
+  }
+  .scripted h4,
+  .scripted p {
+    margin: 0;
+  }
+  .scripted-row {
+    display: grid;
+    grid-template-columns: minmax(80px, 160px) minmax(0, 1fr) auto auto auto;
+    gap: 10px;
+    align-items: center;
+  }
+  .scripted-row .value {
+    font-family: var(--mono);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .orphan {
     display: flex;
