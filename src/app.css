@@ -1,6 +1,12 @@
 :root {
   color-scheme: light dark;
   font-family: system-ui, sans-serif;
+  font-size: 13px;
+  --border: light-dark(#dcdcdc, #3a3a3a);
+  --hover: light-dark(#eeeeee, #2c2c2c);
+  --muted: light-dark(#6b6b6b, #9a9a9a);
+  --accent: light-dark(#7a5638, #a67c58);
+  --mono: ui-monospace, "Cascadia Code", Consolas, monospace;
 }
 
 html,
@@ -8,4 +14,40 @@ body,
 #app {
   height: 100%;
   margin: 0;
+  overflow: hidden;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: Canvas;
+  padding: 6px 10px;
+}
+
+input[type="checkbox"] {
+  accent-color: var(--accent);
+}
+
+button:hover:not(:disabled) {
+  border-color: var(--muted);
+}
+
+button:disabled {
+  opacity: 0.45;
+}
+
+button.icon {
+  display: grid;
+  place-items: center;
+  padding: 6px;
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: white;
 }

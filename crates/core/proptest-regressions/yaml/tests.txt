@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 2f1f274dd3591ae95637a4489ea3b8697e6c1f349ee7b34a03eb3457b2bcf524 # shrinks to req = HttpRequest { method: "GET", url: "", query: [], headers: [], body: None, settings: Settings { timeout: None, follow_redirects: None, verify_tls: None }, scripts: Scripts { pre: "", post: "", tests: "" }, docs: "" }
+cc 8c2fd215805fde6d34fde45f82b214d8f78c17e66e1a6556fb339168f3e66652 # shrinks to a = HttpRequest { method: "GET", url: "", query: [], headers: [], body: None, settings: Settings { timeout: None, follow_redirects: None, verify_tls: None }, scripts: Scripts { pre: "", post: "", tests: "" }, docs: "" }, b = HttpRequest { method: "GET", url: "", query: [], headers: [], body: None, settings: Settings { timeout: None, follow_redirects: None, verify_tls: None }, scripts: Scripts { pre: "", post: "", tests: "" }, docs: "" }
+cc e954b1dd6b5120ed5a02e30c6a996222a69f1f2b0cf83f82d91093de4adf991a # shrinks to req = HttpRequest { method: "GET", url: ":\n ", query: [], headers: [], body: None, settings: Settings { timeout: None, follow_redirects: None, verify_tls: Some(false) }, scripts: Scripts { pre: "", post: "", tests: "" }, docs: "" }
+cc e0c9aa1c32e7ef97ef154f3b9c042bf12655c224ed55ae6f378928eebb8c38a1 # shrinks to a = HttpRequest { method: "GET", url: "", query: [], headers: [], body: None, settings: Settings { timeout: None, follow_redirects: None, verify_tls: None }, scripts: Scripts { pre: "", post: "", tests: "" }, docs: "" }, b = HttpRequest { method: "GET", url: "", query: [Param { name: "", value: ":\n ", disabled: false, file: false }], headers: [], body: None, settings: Settings { timeout: None, follow_redirects: None, verify_tls: None }, scripts: Scripts { pre: "", post: "", tests: "" }, docs: "a" }

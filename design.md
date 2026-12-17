@@ -481,7 +481,7 @@ All logic lives in `core`, which knows nothing about Tauri or the UI. The v2 CLI
 | File watching | notify |
 | UI framework | Svelte 5 |
 | Code editors | CodeMirror 6 |
-| Rust/TS shared types | tauri-specta |
+| Rust/TS shared types | ts-rs (tauri-specta was the original pick, but is still a release candidate) |
 
 ## 8. User interface
 
@@ -527,7 +527,7 @@ Milestone 0 is repository and tooling setup. Each milestone after it ends with s
 
 0. **Foundations.** Tauri + Svelte skeleton, Rust workspace, linting, formatting, test runners, CI.
 1. **Spike.** Prove comment-preserving YAML round-trips and QuickJS embedding. *Done: see sections 4.4 and 6.7.*
-2. **HTTP client.** Open a folder, edit and send requests, save to disk, file watching.
+2. **HTTP client.** Open a folder, edit and send requests, save to disk, file watching. *Done.*
 3. **Variables.** Environments, secrets, `.env` files, inheritance, auth types except OAuth 2.
 4. **Scripting.** Pre, Post and Tests scripts, `run`, `skip`, console.
 5. **Streaming.** SSE and WebSockets, including the event log and `socket` test API.

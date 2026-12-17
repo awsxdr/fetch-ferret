@@ -7,7 +7,7 @@ import ts from "typescript-eslint";
 import svelteConfig from "./svelte.config.js";
 
 export default defineConfig(
-  globalIgnores(["dist", "target", "src-tauri/gen"]),
+  globalIgnores(["dist", "target", "src-tauri/gen", "src/lib/bindings"]),
   js.configs.recommended,
   ts.configs.recommended,
   svelte.configs.recommended,

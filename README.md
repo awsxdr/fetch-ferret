@@ -2,7 +2,7 @@
 
 A fast, lightweight, git-friendly API client for HTTP, WebSockets and SSE.
 
-**Early development: there is nothing to use yet.** See [design.md](design.md) for the plan.
+**Early development.** You can open a project, edit HTTP requests, send them and save them. Variables, auth, scripts, WebSockets and SSE are still to come. See [design.md](design.md) for the plan.
 
 ## Development
 
@@ -17,16 +17,16 @@ npm install
 npm run tauri dev
 ```
 
-| Command                                  |                                  |
-| ---------------------------------------- | -------------------------------- |
-| `npm run tauri dev`                      | Run the app with hot reload      |
-| `npm run tauri build`                    | Build the app and installers     |
-| `npm run check`                          | Type-check TypeScript and Svelte |
-| `npm run lint`                           | Prettier and ESLint              |
-| `npm run format`                         | Format frontend and Rust code    |
-| `npm test`                               | Frontend tests                   |
-| `cargo test --workspace`                 | Rust tests                       |
-| `cargo clippy --workspace --all-targets` | Rust lints                       |
+| Command                                  |                                                               |
+| ---------------------------------------- | ------------------------------------------------------------- |
+| `npm run tauri dev`                      | Run the app with hot reload                                   |
+| `npm run tauri build`                    | Build the app and installers                                  |
+| `npm run check`                          | Type-check TypeScript and Svelte                              |
+| `npm run lint`                           | Prettier and ESLint                                           |
+| `npm run format`                         | Format frontend and Rust code                                 |
+| `npm test`                               | Frontend tests                                                |
+| `cargo test --workspace`                 | Rust tests. Also regenerates the types in `src/lib/bindings/` |
+| `cargo clippy --workspace --all-targets` | Rust lints                                                    |
 
 ## Layout
 
