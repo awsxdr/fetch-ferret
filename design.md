@@ -208,8 +208,26 @@ Inheritance, from project to folders to request:
 - **Empty sections are omitted.** A simple GET is a two-line file.
 - **Only save real changes.** Selecting, viewing or running a request never writes to it.
 - **Multi-line content uses block scalars**, so bodies and scripts diff line by line and never appear as one escaped string.
-- **Preserve what we don't own.** Comments and hand formatting in untouched parts of a file survive a save from the UI. This constrains the choice of YAML library and needs an early spike (see [section 12](#12-risks)).
+- **Preserve what we don't own.** Comments and hand formatting in untouched parts of a file survive a save from the UI. See [how files are saved](#how-files-are-saved).
 - **No central index.** Adding a request touches only that request's file, so two people adding requests on different branches don't conflict. Requests sort alphabetically by default; a folder can set an explicit `order` in its `_folder.yaml`.
+
+#### How files are saved
+
+An existing file is never re-serialised. We parse it with `saphyr-parser` to find the byte range of the field that changed, replace that range, and leave every other byte as it was.
+
+- Multi-line values are written as literal block scalars where one can hold the value exactly, and as double-quoted strings otherwise (e.g. a leading tab, or multiple trailing newlines).
+- Before anything is written to disk, the result is reparsed and compared with the intended data. If they differ, the save fails with an error and the file is left alone.
+
+This was chosen after a spike (2026-12-17). `yaml-edit` 0.3.6 preserved data but changed quote styles and blank lines, and `yamlpatch` 1.33.1 silently changed the indentation of an edited JSON body. A 150-line prototype of the approach above produced byte-exact output for all 11 test edits, with LF, CRLF and non-ASCII content, and passed 300,000 randomised value edits.
+
+Cases the prototype got wrong or didn't cover, which the real implementation needs tests for:
+
+- A comment on a block scalar's header line (`content: | # note`) must survive an edit. The reparse check won't catch this, as comments aren't data.
+- Adding a key to a file with no final newline.
+- Removing the last key in a mapping should remove the parent key, not leave it empty.
+- Adding a key to a flow mapping (`headers: { A: one }`).
+- Sequences, converting headers or query between map and list form, and inserting new keys in canonical order.
+- saphyr's span for a quoted scalar includes any trailing comment, so the end of the scalar has to be found separately.
 
 ### 4.5 What lives outside the project
 
@@ -417,6 +435,19 @@ stages:
 
 Projects are assumed to be trusted. There is no trust prompt or approval step for scripts or for reading environment variables. This can be revisited if projects start being opened from unknown sources.
 
+### 6.7 How scripts are executed
+
+Each script gets its own thread, QuickJS runtime and context, via `rquickjs`. A request called with `run()` executes its own scripts the same way.
+
+- Scripts are evaluated as ES modules, which gives us both `import` and top-level `await`. The module resolver only allows imports from the project's `scripts/` folder.
+- The CPU time limit is enforced by an interrupt handler reading a clock that only advances while the script's future is being polled. Time spent awaiting the network is free, and a loop after an `await` is still stopped.
+- `test()` accepts async functions. Pending tests and un-awaited `run()` calls are drained before the script is considered finished. Without this, a failing async test is reported as passing and an un-awaited `run()` silently never completes.
+- `skip()` ends the script with the same uncatchable interrupt as the time limit. A normal exception isn't enough, as user code can catch it and keep running.
+
+This was validated by a spike (2026-12-17) on Windows with `rquickjs` 0.15.0, covering all of the above plus memory limits, infinite recursion, catastrophic regexes, cancellation, buffered `socket.expect()` and isolation between scripts. Overhead was about 0.45 ms per script, including creating the thread and runtime.
+
+Not covered by the spike, and needing tests in milestone 4: mutating `req`, `console`, `crypto`, relative imports between files in `scripts/`, and recursion detection for `run()`.
+
 ## 7. Architecture
 
 ```
@@ -444,6 +475,7 @@ All logic lives in `core`, which knows nothing about Tauri or the UI. The v2 CLI
 | Async runtime | tokio |
 | HTTP and SSE | reqwest (+ a small SSE parser) |
 | WebSockets | tokio-tungstenite |
+| YAML parsing | saphyr-parser (with our own span-based editing) |
 | Scripting | rquickjs |
 | `.env` parsing | dotenvy |
 | File watching | notify |
@@ -494,7 +526,7 @@ Imports Postman Collection v2.1 and environment exports into a new project folde
 Milestone 0 is repository and tooling setup. Each milestone after it ends with something usable or proven.
 
 0. **Foundations.** Tauri + Svelte skeleton, Rust workspace, linting, formatting, test runners, CI.
-1. **Spike.** Prove comment-preserving YAML round-trips and QuickJS embedding.
+1. **Spike.** Prove comment-preserving YAML round-trips and QuickJS embedding. *Done: see sections 4.4 and 6.7.*
 2. **HTTP client.** Open a folder, edit and send requests, save to disk, file watching.
 3. **Variables.** Environments, secrets, `.env` files, inheritance, auth types except OAuth 2.
 4. **Scripting.** Pre, Post and Tests scripts, `run`, `skip`, console.
@@ -519,7 +551,7 @@ Initial targets, to be measured from milestone 2 onward:
 
 | Risk | Mitigation |
 |---|---|
-| Rust YAML libraries are weak at preserving comments on write | Spike first. Fallbacks: targeted text edits using a CST parser, or a different file format. |
+| Editing YAML without destroying comments or formatting | Resolved by spike: span-based text edits, verified by reparsing before every write. See section 4.4. |
 | Tauri uses a different webview per OS (WebKitGTK on Linux is the weakest) | Windows first. Keep the UI conventional, and build macOS and Linux in CI from the first milestone. They aren't considered supported until someone has run the app on them. |
 | Large responses can freeze a webview | Hold bodies in Rust and send the UI only what it displays. |
 | GUI apps don't always inherit shell environment variables, especially on macOS | `.env` files as a source; show clearly in the UI when a named variable wasn't found. |
