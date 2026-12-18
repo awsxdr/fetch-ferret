@@ -7,7 +7,7 @@
   import { Compartment, EditorState } from "@codemirror/state";
   import { oneDark } from "@codemirror/theme-one-dark";
   import { basicSetup, EditorView } from "codemirror";
-  import { keymap } from "@codemirror/view";
+  import { keymap, type EditorView as View } from "@codemirror/view";
   import { suggest, type ScriptKind } from "./scriptApi";
 
   interface Props {
@@ -38,6 +38,13 @@
     if (!found || !wanted) return null;
     return { from: context.pos - found.replace, options: found.options, validFor: /^\w*$/ };
   }
+  /** Some selected text covers more than one line. */
+  const spansLines = (v: View) => {
+    const { doc, selection } = v.state;
+    return selection.ranges.some(
+      (r) => !r.empty && doc.lineAt(r.from).number !== doc.lineAt(r.to).number,
+    );
+  };
   const extension = () =>
     language === "json"
       ? json()
@@ -65,9 +72,17 @@
         doc: value,
         extensions: [
           basicSetup,
-          // Tab accepts a suggestion while the list is open. Otherwise it isn't handled here, so
-          // it moves focus on as usual, unless the language adds its own use for it.
-          keymap.of([{ key: "Tab", run: acceptCompletion }]),
+          // Tab accepts a suggestion while the list is open, and indents when several lines are
+          // selected, which is deliberate and can be undone by clicking away or pressing an arrow.
+          // Otherwise it isn't handled here, so it moves focus on as usual, unless the language
+          // adds its own use for it.
+          keymap.of([
+            {
+              key: "Tab",
+              run: (v) => acceptCompletion(v) || (spansLines(v) && indentMore(v)),
+              shift: (v) => spansLines(v) && indentLess(v),
+            },
+          ]),
           lang.of(extension()),
           dark ? oneDark : [],
           EditorState.readOnly.of(readonly),

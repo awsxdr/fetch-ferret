@@ -367,7 +367,7 @@ Folders and the project can have Pre and Post scripts, which wrap every request 
 
 The script editors autocomplete all of this, including `res.` members and `expect(...).` matchers. They only offer what the script can use: no `res` in a Pre script, and `skip` only in Pre. The list lives in `src/lib/scriptApi.ts` and needs updating with the API.
 
-In script editors, Tab accepts a suggestion while the list is open and otherwise indents, with Shift+Tab to outdent. To leave the editor with the keyboard, press Escape and then Tab, or press Ctrl+M to turn Tab-moves-focus on or off. This keeps Tab-to-indent from being a keyboard trap. In other editors, such as request bodies, Tab moves focus as usual. There's deliberately no on-screen hint yet.
+In script editors, Tab accepts a suggestion while the list is open and otherwise indents, with Shift+Tab to outdent. To leave the editor with the keyboard, press Escape and then Tab, or press Ctrl+M to turn Tab-moves-focus on or off. This keeps Tab-to-indent from being a keyboard trap. In other editors, such as request bodies, Tab moves focus as usual, except that with several lines selected it indents them and Shift+Tab outdents them. Collapsing the selection, or pressing Escape then Tab, gets out. There's deliberately no on-screen hint yet.
 
 Shared code is imported from the project: `import { sign } from "scripts/signing.js"`. Files in `scripts/` can import each other with relative paths. Nothing outside `scripts/` can be imported.
 
