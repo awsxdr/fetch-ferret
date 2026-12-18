@@ -685,8 +685,8 @@ mod tests {
 
     #[tokio::test]
     async fn an_unsupported_auth_type_is_not_sent_unauthenticated() {
-        let err = go(&with_auth("http://127.0.0.1:1", Auth::new("oauth2", &[]))).await;
-        assert_eq!(err.unwrap_err(), "`oauth2` auth isn't supported yet");
+        let err = go(&with_auth("http://127.0.0.1:1", Auth::new("ntlm", &[]))).await;
+        assert_eq!(err.unwrap_err(), "`ntlm` auth isn't supported yet");
     }
 
     /// `get-vanilla` from AWS's published Signature Version 4 test suite.

@@ -14,7 +14,8 @@ use fetchferret_core::{
     model::HttpRequest,
     model::Param,
     model::ScopeConfig,
-    network::NetworkSettings,
+    network::{Network, NetworkSettings},
+    oauth,
     project::{self, LoadedRequest, LoadedScope, Project, SaveResult, ScopeChange},
     runner::{self, RunReport, Setup, StreamRun},
     script::Cancel,
@@ -554,6 +555,85 @@ fn move_history(
     Ok(())
 }
 
+/// The OAuth 2 settings a request will use, once its variables are filled in and what it
+/// inherits is applied. `None` if it doesn't use OAuth 2.
+fn oauth_for(
+    state: &AppState,
+    store: &variables::Store,
+    path: Option<&str>,
+    request: &HttpRequest,
+) -> Result<Option<(oauth::Config, Arc<Network>, bool)>, String> {
+    let root = state.root()?;
+    let prepared = store.prepare(&root, path, request)?;
+    let Some(auth) = prepared.auth.as_ref().filter(|a| a.kind == "oauth2") else {
+        return Ok(None);
+    };
+    let config = oauth::Config::from_auth(auth)?;
+    let network = store.network(&root, store.environment(&root).as_deref());
+    Ok(Some((
+        config,
+        network,
+        prepared.settings.verify_tls.unwrap_or(true),
+    )))
+}
+
+/// Whether the request's OAuth 2 sign-in has a token. `None` if it doesn't use OAuth 2.
+#[tauri::command]
+fn oauth_status(
+    state: State<AppState>,
+    store: State<variables::Store>,
+    path: Option<String>,
+    request: HttpRequest,
+) -> Result<Option<oauth::OAuthStatus>, String> {
+    Ok(oauth_for(&state, &store, path.as_deref(), &request)?
+        .map(|(config, network, _)| oauth::status(&config, &network)))
+}
+
+/// Gets a new token now, opening the browser if the grant needs it. `id` lets it be cancelled
+/// like a request.
+#[tauri::command]
+async fn oauth_sign_in(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    store: State<'_, variables::Store>,
+    id: String,
+    path: Option<String>,
+    request: HttpRequest,
+) -> Result<Option<oauth::OAuthStatus>, String> {
+    let Some((config, network, verify_tls)) = oauth_for(&state, &store, path.as_deref(), &request)?
+    else {
+        return Ok(None);
+    };
+    let cancel = Arc::new(Cancel::default());
+    state
+        .in_flight
+        .lock()
+        .unwrap()
+        .insert(id.clone(), cancel.clone());
+    let env = oauth::Env {
+        network: &network,
+        verify_tls,
+        cancel: &cancel,
+    };
+    let result = oauth::sign_in(&config, &env).await;
+    state.in_flight.lock().unwrap().remove(&id);
+    let _ = app.emit("history-changed", ());
+    result.map(Some)
+}
+
+#[tauri::command]
+fn oauth_sign_out(
+    state: State<AppState>,
+    store: State<variables::Store>,
+    path: Option<String>,
+    request: HttpRequest,
+) -> Result<(), String> {
+    if let Some((config, network, _)) = oauth_for(&state, &store, path.as_deref(), &request)? {
+        oauth::sign_out(&config, &network);
+    }
+    Ok(())
+}
+
 /// The cookies of the selected environment.
 #[tauri::command]
 fn list_cookies(
@@ -706,6 +786,9 @@ pub fn run() {
             list_cookies,
             delete_cookie,
             add_cookie,
+            oauth_status,
+            oauth_sign_in,
+            oauth_sign_out,
             clear_cookies,
             get_network_settings,
             save_network_settings,

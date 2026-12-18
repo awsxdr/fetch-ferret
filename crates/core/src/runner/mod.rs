@@ -29,9 +29,9 @@ use ts_rs::TS;
 use crate::{
     history::{History, Record},
     http::{self, HttpResponse},
-    model::{HttpRequest, RequestKind},
+    model::{Auth, HttpRequest, RequestKind},
     network::Network,
-    project,
+    oauth, project,
     script::{
         self, Cancel, ConsoleLine, Host, Limits, Script, Skip, Socket, SocketRecv, TestResult,
     },
@@ -392,6 +392,25 @@ impl Plan {
         self.context.prepare_pair(&values, request)
     }
 
+    /// Swaps OAuth 2 auth for the bearer token it gets, which may mean signing in. Everything
+    /// else is returned as it is. The result is only for sending: it holds a secret, so it
+    /// isn't what's recorded or shown to scripts.
+    async fn authorize(&self, prepared: &HttpRequest) -> Result<HttpRequest, String> {
+        let Some(auth) = prepared.auth.as_ref().filter(|a| a.kind == "oauth2") else {
+            return Ok(prepared.clone());
+        };
+        let config = oauth::Config::from_auth(auth)?;
+        let env = oauth::Env {
+            network: &self.setup.network,
+            verify_tls: prepared.settings.verify_tls.unwrap_or(true),
+            cancel: &self.setup.cancel,
+        };
+        let token = oauth::access_token(&config, &env).await?;
+        let mut sendable = prepared.clone();
+        sendable.auth = Some(Auth::new("bearer", &[("token", token.access())]));
+        Ok(sendable)
+    }
+
     /// Runs the Post scripts, then the Tests if `with_tests`. Returns why one failed, if it did.
     async fn run_after(
         &self,
@@ -442,9 +461,12 @@ async fn execute(
         Ok(prepared) => prepared,
         Err(e) => return Finished::failed(e),
     };
-    let sent = tokio::select! {
-        r = http::send_with(&setup.root, &prepared, &setup.network) => r,
-        _ = setup.cancel.cancelled() => Err("cancelled".into()),
+    let sent = match plan.authorize(&prepared).await {
+        Ok(sendable) => tokio::select! {
+            r = http::send_with(&setup.root, &sendable, &setup.network) => r,
+            _ = setup.cancel.cancelled() => Err("cancelled".into()),
+        },
+        Err(e) => Err(e),
     };
     setup.history.record(Record {
         at: now_ms(),
@@ -572,6 +594,11 @@ pub async fn start_stream(
         return Err(fail(&setup, finished.error.unwrap_or_default()));
     }
     let (prepared, _) = plan.prepare(&request).map_err(|e| fail(&setup, e))?;
+    // Scripts only ever see `req`, which has no auth in it, so the token can stay in here.
+    let prepared = plan
+        .authorize(&prepared)
+        .await
+        .map_err(|e| fail(&setup, e))?;
     Ok(StreamRun {
         plan,
         session,

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api } from "./api";
   import AuthEditor from "./AuthEditor.svelte";
+  import OAuthStatus from "./OAuthStatus.svelte";
   import type { BodyType } from "./bindings/BodyType";
   import type { InheritedHeader } from "./bindings/InheritedHeader";
   import CodeEditor from "./CodeEditor.svelte";
@@ -170,7 +171,10 @@
       <Params bind:items={tab.draft.headers} />
     </div>
   {:else if section === "Auth"}
-    <AuthEditor bind:auth={tab.draft.auth} inherit="Inherit" />
+    <div class="authpane">
+      <AuthEditor bind:auth={tab.draft.auth} inherit="Inherit" />
+      <OAuthStatus {tab} />
+    </div>
   {:else if section === "Messages"}
     <div class="messages">
       <p class="note">
@@ -337,6 +341,10 @@
 </div>
 
 <style>
+  .authpane {
+    overflow: auto;
+    min-height: 0;
+  }
   .bar {
     display: flex;
     gap: 6px;

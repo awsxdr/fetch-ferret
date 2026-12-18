@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { HttpRequest } from "./bindings/HttpRequest";
 import type { Batch } from "./bindings/Batch";
 import type { CookieInfo } from "./bindings/CookieInfo";
+import type { OAuthStatus } from "./bindings/OAuthStatus";
 import type { HistoryEntry } from "./bindings/HistoryEntry";
 import type { HistorySummary } from "./bindings/HistorySummary";
 import type { NetworkSettings } from "./bindings/NetworkSettings";
@@ -22,6 +23,7 @@ export type {
   CookieInfo,
   HistoryEntry,
   HistorySummary,
+  OAuthStatus,
   HttpRequest,
   HttpResponse,
   NetworkSettings,
@@ -53,6 +55,13 @@ export const api = {
   /** `key` says whose history this send belongs to: the request's path, or its tab's placeholder. */
   send: (id: string, path: Path, key: string, request: HttpRequest) =>
     invoke<RunReport>("send_request", { id, path, key, request }),
+  /** Whether the request's OAuth 2 sign-in has a token. Null if it doesn't use OAuth 2. */
+  oauthStatus: (path: Path, request: HttpRequest) =>
+    invoke<OAuthStatus | null>("oauth_status", { path, request }),
+  oauthSignIn: (id: string, path: Path, request: HttpRequest) =>
+    invoke<OAuthStatus | null>("oauth_sign_in", { id, path, request }),
+  oauthSignOut: (path: Path, request: HttpRequest) =>
+    invoke<void>("oauth_sign_out", { path, request }),
   cancel: (id: string) => invoke<void>("cancel_request", { id }),
   check: (path: Path, request: HttpRequest) =>
     invoke<string | null>("check_request", { path, request }),

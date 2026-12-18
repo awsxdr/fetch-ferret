@@ -83,6 +83,14 @@ async fn server() -> (u16, Arc<Mutex<Vec<Seen>>>) {
                 }
                 let reply = match path {
                     "/login" => r#"{"token":"abc123"}"#.to_string(),
+                    "/token" => {
+                        r#"{"access_token":"oauth-token-1","token_type":"Bearer","expires_in":3600}"#
+                            .to_string()
+                    }
+                    "/token-denied" => {
+                        r#"{"error":"invalid_client","error_description":"bad credentials"}"#
+                            .to_string()
+                    }
                     _ => format!(r#"{{"path":"{path}"}}"#),
                 };
                 let response = format!(
@@ -1028,4 +1036,110 @@ async fn streaming_requests_are_not_recorded() {
         .unwrap();
     streaming.run.run_test().await;
     assert!(p.history.is_empty());
+}
+
+// OAuth 2.
+
+fn oauth_request(path: &str, token_path: &str) -> HttpRequest {
+    HttpRequest {
+        auth: Some(Auth::new(
+            "oauth2",
+            &[
+                ("tokenUrl", &format!("{{{{base}}}}{token_path}")),
+                ("clientId", "client-1"),
+                ("clientSecret", "{{key}}"),
+                ("scope", "read"),
+            ],
+        )),
+        ..get(path)
+    }
+}
+
+#[tokio::test]
+async fn a_request_with_oauth_auth_is_sent_with_the_token_and_the_token_stays_out_of_history() {
+    let p = Project::new()
+        .await
+        .secret("key", "hunter2")
+        .request("a", oauth_request("/echo/a", "/token"));
+    assert_eq!(p.send("a").await.error, None);
+
+    let seen = p.requests();
+    let token_request = seen.iter().find(|r| r.path == "/token").unwrap();
+    assert!(
+        token_request
+            .header("authorization")
+            .unwrap()
+            .starts_with("Basic ")
+    );
+    assert!(token_request.body.contains("grant_type=client_credentials"));
+    assert!(token_request.body.contains("scope=read"));
+    let sent = seen.iter().find(|r| r.path == "/echo/a").unwrap();
+    assert_eq!(sent.header("authorization"), Some("Bearer oauth-token-1"));
+
+    let list = p.history.list("a.http.yaml");
+    let id = list[0].id;
+    for reveal in [false, true] {
+        let shown = format!("{:?}", p.history.get(id, reveal).unwrap());
+        assert!(!shown.contains("oauth-token-1"), "reveal={reveal}: {shown}");
+    }
+    let masked = format!("{:?}", p.history.get(id, false).unwrap());
+    assert!(!masked.contains("hunter2"), "{masked}");
+    assert!(masked.contains(crate::vars::MASK));
+    // The token isn't in what a script sees either.
+    let source = p.history.source(id).unwrap();
+    assert_eq!(source.auth.unwrap().kind, "oauth2");
+}
+
+#[tokio::test]
+async fn oauth_auth_can_be_inherited_from_the_project() {
+    let p = Project::new().await.secret("key", "hunter2");
+    let text = fs::read_to_string(p.dir.path().join("project.yaml")).unwrap();
+    let mut config: ScopeConfig = yaml::read(&text).unwrap();
+    config.auth = oauth_request("", "/token").auth;
+    let p = p.scope("project.yaml", config).request("a", get("/echo/a"));
+    assert_eq!(p.send("a").await.error, None);
+    let sent = p
+        .requests()
+        .into_iter()
+        .find(|r| r.path == "/echo/a")
+        .unwrap();
+    assert_eq!(sent.header("authorization"), Some("Bearer oauth-token-1"));
+}
+
+#[tokio::test]
+async fn a_refused_token_stops_the_request_before_it_is_sent() {
+    let p = Project::new()
+        .await
+        .secret("key", "hunter2")
+        .request("a", oauth_request("/echo/a", "/token-denied"));
+    let report = p.send("a").await;
+    let error = report.error.unwrap();
+    assert!(
+        error.contains("invalid_client") && error.contains("bad credentials"),
+        "{error}"
+    );
+    assert!(!error.contains("hunter2"));
+    assert!(report.response.is_none());
+    assert!(p.requests().iter().all(|r| r.path != "/echo/a"));
+}
+
+#[tokio::test]
+async fn incomplete_oauth_settings_say_what_is_missing() {
+    let mut request = oauth_request("/echo/a", "/token");
+    request.auth = Some(Auth::new("oauth2", &[("clientId", "c")]));
+    let p = Project::new().await.request("a", request);
+    let error = p.send("a").await.error.unwrap();
+    assert!(error.contains("token URL"), "{error}");
+}
+
+#[tokio::test]
+async fn a_streaming_request_gets_its_token_too() {
+    let (port, _) = ws_server().await;
+    let p = Project::new().await.secret("key", "hunter2");
+    let mut request = ws(port, "", "", "");
+    request.auth = oauth_request("", "/token").auth;
+    let started = start(&p, request).await;
+    // The connection itself is made to a different server, so only the sign-in matters.
+    assert!(started.is_ok());
+    assert!(p.requests().iter().any(|r| r.path == "/token"));
 }

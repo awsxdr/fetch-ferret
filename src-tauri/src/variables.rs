@@ -15,6 +15,7 @@ use fetchferret_core::{
     history::History,
     model::HttpRequest,
     network::{Network, NetworkSettings},
+    oauth::TokenCache,
     runner::SystemEnv,
     vars::{Context, Values, VariableInfo},
 };
@@ -33,6 +34,8 @@ struct Inner {
     session: HashMap<(String, Option<String>), Arc<Mutex<Values>>>,
     /// Cookies, by project and environment. Memory only.
     jars: HashMap<(String, Option<String>), Arc<CookieJar>>,
+    /// OAuth 2 tokens, by project and environment. Secrets, so memory only.
+    tokens: HashMap<(String, Option<String>), Arc<TokenCache>>,
     /// Request history, by project. Memory only.
     histories: HashMap<String, Arc<History>>,
     /// Proxy, certificates. Saved on this machine, in `settings.json`.
@@ -127,6 +130,12 @@ impl Store {
         inner.jars.entry(id).or_default().clone()
     }
 
+    pub fn tokens(&self, root: &Path, environment: Option<&str>) -> Arc<TokenCache> {
+        let mut inner = self.inner.lock().unwrap();
+        let id = (key(root), environment.map(String::from));
+        inner.tokens.entry(id).or_default().clone()
+    }
+
     pub fn history(&self, root: &Path) -> Arc<History> {
         let mut inner = self.inner.lock().unwrap();
         inner.histories.entry(key(root)).or_default().clone()
@@ -135,11 +144,16 @@ impl Store {
     /// The network settings for a request in this environment, with its cookie jar.
     pub fn network(&self, root: &Path, environment: Option<&str>) -> Arc<Network> {
         let jar = self.jar(root, environment);
+        let tokens = self.tokens(root, environment);
         let inner = self.inner.lock().unwrap();
         Arc::new(Network {
             settings: inner.network.clone(),
             proxy_password: inner.proxy_password.clone(),
             jar: Some(jar),
+            tokens,
+            browser: Some(Arc::new(|address: &str| {
+                webbrowser::open(address).map_err(|e| e.to_string())
+            })),
         })
     }
 

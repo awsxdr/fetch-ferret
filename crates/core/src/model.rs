@@ -321,7 +321,7 @@ impl Auth {
     }
 
     pub fn sets_authorization(&self) -> bool {
-        matches!(self.kind.as_str(), "basic" | "bearer" | "awsv4")
+        matches!(self.kind.as_str(), "basic" | "bearer" | "awsv4" | "oauth2")
     }
 
     fn to_value(&self) -> Value {

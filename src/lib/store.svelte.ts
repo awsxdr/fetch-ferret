@@ -140,6 +140,8 @@ class Store {
   environment = $state<string | null>(null);
   warnings = $state<string[]>([]);
   /** Requests sent this session, newest first. */
+  /** Goes up whenever something that may have changed a sign-in has happened. */
+  authTick = $state(0);
   /** What each request has sent this session, by the request's path, newest first. */
   histories = $state<Record<string, HistorySummary[]>>({});
   /** Bumped whenever something that affects variable resolution may have changed. */
@@ -250,7 +252,10 @@ class Store {
     await listen<StreamUpdate>("stream-events", (e) => {
       this.tabs.find((t) => t.id === e.payload.id)?.log.add(e.payload);
     });
-    await listen("history-changed", () => this.refreshHistory());
+    await listen("history-changed", () => {
+      this.refreshHistory();
+      this.authTick++;
+    });
     await listen<StreamFinished>("stream-finished", (e) => {
       const tab = this.tabs.find((t) => t.id === e.payload.id);
       if (tab) this.apply(tab, e.payload.report, true);

@@ -392,7 +392,7 @@ async fn proxy_credentials_are_sent() {
     let net = Network {
         settings,
         proxy_password: Some("pass".into()),
-        jar: None,
+        ..Network::default()
     };
     fetch("http://app.example.test/".into(), &net)
         .await

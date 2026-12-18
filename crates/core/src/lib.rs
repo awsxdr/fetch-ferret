@@ -7,6 +7,7 @@ pub mod history;
 pub mod http;
 pub mod model;
 pub mod network;
+pub mod oauth;
 pub mod project;
 pub mod runner;
 pub mod script;

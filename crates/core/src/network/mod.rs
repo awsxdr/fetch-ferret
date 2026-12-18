@@ -70,6 +70,10 @@ pub struct Network {
     /// The proxy's password. Typed each session, never saved.
     pub proxy_password: Option<String>,
     pub jar: Option<Arc<CookieJar>>,
+    /// OAuth 2 tokens, which are secrets and so only live in memory.
+    pub tokens: Arc<crate::oauth::TokenCache>,
+    /// Opens an address in the browser, for signing in with OAuth 2.
+    pub browser: Option<crate::oauth::Browser>,
 }
 
 /// Whether `host` matches a pattern: the same host, or `*.domain` for the domain and

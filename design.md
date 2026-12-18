@@ -602,6 +602,33 @@ These are saved on this machine, in the app's data folder, and never in a projec
 - Saving checks the files and reports anything wrong, such as a missing file, without blocking the save.
 - Custom authorities and client certificates apply to HTTP, SSE and WebSockets alike, and `verifyTls: false` works for all three. These paths are tested against real TLS servers, including mutual TLS and `wss://`.
 
+### 8.4 OAuth 2
+
+An `oauth2` auth block gets an access token before the request is sent and sends it as a bearer token. It can be set on a request, a folder or the project, and is inherited like any other auth. Two grants are supported, and nothing else is planned for v1.
+
+```yaml
+auth:
+  type: oauth2
+  grant: clientCredentials        # or authorizationCode; clientCredentials if left out
+  tokenUrl: https://auth.example.com/oauth/token
+  authUrl: https://auth.example.com/oauth/authorize   # authorization code only
+  clientId: my-client
+  clientSecret: "{{clientSecret}}"                    # a secret variable, never the value itself
+  scope: read write               # optional
+  audience: https://api.example.com   # optional, sent as `audience`
+  redirectPort: "8765"            # authorization code only; 8765 if left out, 0 for any free port
+  clientAuth: basic               # or body: where the client id and secret are sent
+```
+
+- **Client credentials:** a token is fetched when a request needs one, and again when it's about to run out. Servers that don't say how long it lasts have the token kept until it's forgotten.
+- **Authorization code with PKCE:** sending a request with no token opens the system browser at `authUrl`, with a `S256` code challenge and an unguessable `state`. The provider sends the browser back to `http://127.0.0.1:<redirectPort>/callback`, which the app listens on only while signing in, and which has to be registered with the provider. A reply with the wrong `state` is turned away. The code is then exchanged, with the verifier, for a token. Waiting stops after five minutes, or when the request is cancelled. A client with no secret sends only its id, as a public client does.
+- **Refreshing:** an expired token with a refresh token is renewed quietly. If the server refuses, the token is dropped and a new one is asked for, which may mean signing in again.
+- **Tokens are secrets.** Access and refresh tokens are kept in memory for the project and environment, are never written to disk or shown (the Auth tab only says whether there's a token and when it runs out), and are gone when the app closes. They stay out of history, including **Show secrets**, and aren't visible to scripts. Different clients, scopes and environments have their own tokens.
+- The Auth tab of a request shows the state and has **Sign in** (or **Get a token**) and **Forget the token** buttons, including for a request that inherits its auth. Requests sent at the same time share one sign-in.
+- Token requests use the same proxy, certificates and `verifyTls` setting as the request they're for. Errors say what the provider said, and never include the client secret or the token URL.
+- Streaming requests (SSE and WebSockets) get their token the same way.
+- Only Bearer tokens are supported. A token the server rejects isn't retried automatically: use **Forget the token**.
+
 ## 9. Postman import
 
 Imports Postman Collection v2.1 and environment exports into a new project folder.
@@ -621,7 +648,7 @@ Milestone 0 is repository and tooling setup. Each milestone after it ends with s
 3. **Variables.** Environments, secrets, `.env` files, inheritance, auth types except OAuth 2. Also renaming and deleting requests, and flagging merge conflicts. *Done.*
 4. **Scripting.** Pre, Post and Tests scripts, `run`, `skip`, console. *Done.*
 5. **Streaming.** SSE and WebSockets, including the event log and `socket` test API. *Done.*
-6. **Daily driver.** History, cookies, proxy and certs, OAuth 2, curl in/out, Postman import. **This completes v1.** Done in three parts. *Part 1, history, cookies, proxy and certificates, is done. OAuth 2 and curl and Postman import are still to come.*
+6. **Daily driver.** History, cookies, proxy and certs, OAuth 2, curl in/out, Postman import. **This completes v1.** Done in three parts. *Parts 1 (history, cookies, proxy and certificates) and 2 (OAuth 2) are done. curl and Postman import are still to come.*
 7. **v2**, in an order to be decided after using v1 for a while.
 
 ## 11. Performance targets

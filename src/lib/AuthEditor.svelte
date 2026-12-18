@@ -9,6 +9,7 @@
     ["bearer", "Bearer token"],
     ["apikey", "API key"],
     ["awsv4", "AWS Signature v4"],
+    ["oauth2", "OAuth 2"],
   ];
   const fields: Record<string, [string, string][]> = {
     basic: [
@@ -19,6 +20,15 @@
     apikey: [
       ["key", "Name"],
       ["value", "Value"],
+    ],
+    oauth2: [
+      ["tokenUrl", "Token URL"],
+      ["authUrl", "Authorization URL"],
+      ["clientId", "Client ID"],
+      ["clientSecret", "Client secret (optional for browser sign-in)"],
+      ["scope", "Scope (optional)"],
+      ["audience", "Audience (optional)"],
+      ["redirectPort", "Redirect port"],
     ],
     awsv4: [
       ["accessKey", "Access key"],
@@ -34,6 +44,20 @@
   }
 
   const get = (key: string) => auth?.fields.find(([k]) => k === key)?.[1] ?? "";
+
+  const oauthCode = $derived(auth?.kind === "oauth2" && get("grant") === "authorizationCode");
+  // OAuth 2 has fields that only one grant uses.
+  const shown = $derived(
+    (fields[auth?.kind ?? ""] ?? []).filter(
+      ([key]) => !["authUrl", "redirectPort"].includes(key) || oauthCode,
+    ),
+  );
+  const hints: Record<string, string> = {
+    tokenUrl: "https://auth.example.com/oauth/token",
+    authUrl: "https://auth.example.com/oauth/authorize",
+    redirectPort: "8765",
+    scope: "read write",
+  };
 
   function set(key: string, value: string) {
     if (!auth) return;
@@ -61,17 +85,44 @@
     </select>
   </label>
   {#if auth}
-    {#each fields[auth.kind] ?? [] as [key, label] (key)}
+    {#if auth.kind === "oauth2"}
+      <label>
+        Grant
+        <select
+          aria-label="OAuth 2 grant"
+          value={get("grant") || "clientCredentials"}
+          onchange={(e) => set("grant", e.currentTarget.value)}
+        >
+          <option value="clientCredentials">Client credentials</option>
+          <option value="authorizationCode">Authorization code (sign in with a browser)</option>
+        </select>
+      </label>
+    {/if}
+    {#each shown as [key, label] (key)}
       <label>
         {label}
         <input
           data-field={key}
           spellcheck="false"
+          placeholder={hints[key] ?? ""}
           value={get(key)}
           oninput={(e) => set(key, e.currentTarget.value)}
         />
       </label>
     {/each}
+    {#if auth.kind === "oauth2"}
+      <label>
+        Send the client's credentials
+        <select
+          aria-label="Client authentication"
+          value={get("clientAuth") || "basic"}
+          onchange={(e) => set("clientAuth", e.currentTarget.value)}
+        >
+          <option value="basic">In a Basic header</option>
+          <option value="body">In the request body</option>
+        </select>
+      </label>
+    {/if}
     {#if auth.kind === "apikey"}
       <label>
         Send in
