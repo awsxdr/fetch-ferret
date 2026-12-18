@@ -1,0 +1,6 @@
+{
+  // Gives rust-analyzer its own build folder (target/rust-analyzer). Without this its background
+  // builds share target/ with cargo in the terminal, and on Windows they lock each other's files
+  // ("Access is denied", or link error 1104) and rebuild the same things twice.
+  "rust-analyzer.cargo.targetDir": true
+}

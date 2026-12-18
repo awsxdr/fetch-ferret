@@ -6,3 +6,8 @@ members = ["crates/core", "src-tauri"]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+
+[profile.dev]
+# Full debug information makes a Windows build several times bigger, and is rarely wanted.
+# Line tables keep backtraces and panics readable.
+debug = "line-tables-only"

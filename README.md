@@ -35,6 +35,17 @@ npm run tauri dev
 | `npm test`                               | Frontend tests                                                |
 | `cargo test --workspace`                 | Rust tests. Also regenerates the types in `src/lib/bindings/` |
 | `cargo clippy --workspace --all-targets` | Rust lints                                                    |
+| `npm run clean`                          | Delete the build output of our own crates (see below)         |
+
+### Keeping `target/` small
+
+Rust builds are big, and cargo never removes old ones. This project keeps them modest:
+
+- The app crate is built as a plain `rlib`. Tauri's template also builds a static library and a `cdylib` for mobile, which alone was about 1 GB per debug build.
+- Debug builds keep line numbers but not full debug information (`[profile.dev]` in `Cargo.toml`).
+- On Windows, rust-analyzer shares `target/` with cargo by default, and they lock each other's files. `.vscode/settings.json` gives it its own folder, `target/rust-analyzer`.
+
+A normal day's work comes to under 10 GB. If it creeps up, `npm run clean` deletes the build output of our own crates, which is where old variants pile up, and the dependencies stay cached, so the next build takes about a minute. `cargo clean` deletes everything.
 
 ## Releasing
 

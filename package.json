@@ -12,7 +12,8 @@
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "lint": "prettier --check . && eslint .",
     "format": "prettier --write . && cargo fmt --all",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests",
+    "clean": "cargo clean -p fetchferret -p fetchferret-core"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
