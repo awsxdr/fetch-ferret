@@ -2,7 +2,7 @@
 
 A fast, lightweight, git-friendly API client for HTTP, WebSockets and SSE.
 
-**Early development.** Requests are plain YAML files in a project folder, so they review well in git. You can send HTTP requests, open SSE and WebSocket connections with a live event log, and use environments, variables, secrets and auth. JavaScript scripts run before and after requests and can test them. It keeps a history per request and a cookie jar, supports proxies, custom certificates and OAuth 2, and can import from Postman or curl and copy a request as a curl command for Bash, PowerShell or Command Prompt. See [design.md](design.md) for the plan.
+**Early development.** Requests are plain YAML files in a project folder, so they review well in git. You can send HTTP requests, open SSE and WebSocket connections with a live event log, and use environments, variables, secrets and auth. JavaScript scripts run before and after requests and can test them. It can run collections of requests in order, with their tests. It keeps a history per request and a cookie jar, supports proxies, custom certificates and OAuth 2, and can import from Postman or curl and copy a request as a curl command for Bash, PowerShell or Command Prompt. See [design.md](design.md) for the plan.
 
 ## Download
 

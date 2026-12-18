@@ -10,6 +10,7 @@ use serde::Serialize;
 use ts_rs::TS;
 
 use crate::{
+    collection::Collection,
     model::{Document, HttpRequest, RequestKind, ScopeConfig},
     vars::valid_environment_name,
     yaml,
@@ -22,6 +23,8 @@ pub struct Project {
     pub name: String,
     pub root: String,
     pub environments: Vec<String>,
+    /// The names of the files in `collections/`.
+    pub collections: Vec<String>,
     pub tree: Vec<TreeNode>,
 }
 
@@ -110,6 +113,7 @@ pub fn open(root: &Path) -> Result<Project, String> {
         }),
         root: root.to_string_lossy().into(),
         environments: environments(root)?,
+        collections: collections(root)?,
         tree: if requests.is_dir() {
             scan(&requests, "")?
         } else {
@@ -120,6 +124,27 @@ pub fn open(root: &Path) -> Result<Project, String> {
 
 fn environments(root: &Path) -> Result<Vec<String>, String> {
     let dir = root.join("environments");
+    if !dir.is_dir() {
+        return Ok(vec![]);
+    }
+    let mut names = vec![];
+    for entry in fs::read_dir(&dir).map_err(io(&dir))? {
+        let entry = entry.map_err(io(&dir))?;
+        let file_name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(name) = file_name.strip_suffix(".yaml")
+            && valid_environment_name(name)
+            && entry.path().is_file()
+        {
+            names.push(name.to_string());
+        }
+    }
+    names.sort_by_key(|n| n.to_lowercase());
+    Ok(names)
+}
+
+/// The collections, by name, which is their file's name without `.yaml`.
+fn collections(root: &Path) -> Result<Vec<String>, String> {
+    let dir = root.join("collections");
     if !dir.is_dir() {
         return Ok(vec![]);
     }
@@ -205,6 +230,81 @@ pub fn create(root: &Path, name: &str) -> Result<Project, String> {
     let file = root.join("project.yaml");
     fs::write(&file, yaml::new_project(name)).map_err(io(&file))?;
     open(root)
+}
+
+/// The file of a collection. Names are like environments': letters, numbers, spaces, - and _.
+fn collection_file(root: &Path, name: &str) -> Result<PathBuf, String> {
+    if !valid_environment_name(name) {
+        return Err("use letters, numbers, spaces, - or _".into());
+    }
+    Ok(root.join("collections").join(format!("{name}.yaml")))
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export, export_to = "../../../src/lib/bindings/")]
+#[serde(rename_all = "camelCase")]
+pub struct LoadedCollection {
+    pub collection: Collection,
+    /// The file's exact text, passed back when saving to detect changes made elsewhere.
+    pub source: String,
+}
+
+pub fn load_collection(root: &Path, name: &str) -> Result<LoadedCollection, String> {
+    let file = collection_file(root, name)?;
+    let source = fs::read_to_string(&file).map_err(io(&file))?;
+    if yaml::has_conflict_markers(&source) {
+        return Err(format!(
+            "the collection {name} has merge conflicts. Resolve them in git first"
+        ));
+    }
+    Ok(LoadedCollection {
+        collection: yaml::read(&source).map_err(|e| format!("collections/{name}.yaml: {e}"))?,
+        source,
+    })
+}
+
+pub fn save_collection(
+    root: &Path,
+    name: &str,
+    base: Option<&str>,
+    collection: &Collection,
+) -> Result<SaveResult, String> {
+    write(&collection_file(root, name)?, base, collection)
+}
+
+/// Makes an empty collection, never replacing one that's there.
+pub fn create_collection(root: &Path, name: &str) -> Result<(), String> {
+    let name = name.trim();
+    let file = collection_file(root, name)?;
+    let dir = file.parent().expect("collection files have a parent");
+    fs::create_dir_all(dir).map_err(io(dir))?;
+    fs::File::create_new(&file).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => format!("`{name}` already exists"),
+        _ => io(&file)(e),
+    })?;
+    Ok(())
+}
+
+/// Renames a collection, never replacing another.
+pub fn rename_collection(root: &Path, name: &str, new_name: &str) -> Result<String, String> {
+    let new_name = new_name.trim();
+    let (from, to) = (
+        collection_file(root, name)?,
+        collection_file(root, new_name)?,
+    );
+    if new_name == name {
+        return Ok(new_name.to_string());
+    }
+    // On a case-insensitive disk, `Smoke` "exists" when renaming `smoke` to it.
+    if to.exists() && !name.eq_ignore_ascii_case(new_name) {
+        return Err(format!("`{new_name}` already exists"));
+    }
+    fs::rename(&from, &to).map_err(io(&to))?;
+    Ok(new_name.to_string())
+}
+
+pub fn collection_path(root: &Path, name: &str) -> Result<PathBuf, String> {
+    collection_file(root, name)
 }
 
 /// Resolves a path inside `requests/`, refusing anything that could escape it.

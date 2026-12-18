@@ -35,7 +35,7 @@ A fast, lightweight, cross-platform desktop app for building, running and testin
 - Cookie jar, proxy settings, self-signed and custom certificates
 
 ### v2
-- Collection runner
+- Collection runner. *Built: see section 6.5.*
 - Stage-based end-to-end tests: standalone test files with a visual, reorderable list of requests and code stages
 - Headless CLI for running tests in CI
 - OpenAPI import
@@ -69,6 +69,8 @@ orders-api/
 ├── environments/
 │   ├── local.yaml
 │   └── staging.yaml
+├── collections/                  # lists of requests to run in order
+│   └── checkout-flow.yaml
 ├── requests/
 │   ├── auth/
 │   │   ├── _folder.yaml          # headers, auth, pre/post scripts inherited by children
@@ -467,29 +469,34 @@ scripts:
     if (token) req.headers["Authorization"] = "Bearer " + token;
 ```
 
-### 6.5 End-to-end tests (v2)
+### 6.5 Collections
 
-Multi-request tests will be their own files, not attached to a request. Current sketch, to be designed properly after v1 has been in use:
+A collection is an ordered list of requests that already exist, run one after another. It's a file in `collections/`, named for the collection.
 
 ```yaml
-# tests/orders/cancel-order.test.yaml
+# collections/checkout-flow.yaml
+stopOnFailure: false           # optional, on by default: stop at the first request that fails
+failOnHttpError: false         # optional: a 4xx or 5xx fails a request that has no tests
+delay: 250ms                   # optional: wait between requests
 stages:
   - run: auth/login
   - run: orders/create-order
-  - run: orders/cancel-order
   - run: orders/get-order
-  - name: Order is cancelled
-    code: |
-      test("status is cancelled", () => expect(res.json().status).toBe("cancelled"));
-  - run: test-data/reset
-    always: true
+  - run: orders/get-order      # a request can be in a collection more than once
+  - run: orders/live.ws.yaml   # non-HTTP requests keep their suffix
 ```
 
-- Stages are a draggable list of saved requests and code blocks.
-- Requests bring their Pre and Post scripts with them, including `skip()`.
-- A request's own Tests run by default, with a per-stage toggle to turn them off.
-- A failure stops the run, except for stages marked `always`.
-- "Create test from this request" makes single-endpoint integration tests cheap to start.
+- **A project can have as many collections as it likes**, and a request can be in several of them, or in one more than once. A bare `- orders/list` is as good as `- run: orders/list`. Edits keep the file's comments and layout, like every other file.
+- **Each request runs as if it were sent by hand**: its Pre and Post scripts, the folder's and the project's, its Tests, `run()` and `skip()`. Each one is in that request's own History.
+- **What a script sets stays in the run.** A run starts with what's been typed this session but none of what scripts set, whether by earlier runs or by sending requests by hand, so that a run behaves the same each time. What it sets is there for the later requests in the same run, and is thrown away when it ends. Cookies and OAuth 2 tokens are the exception, because they belong to the session as a whole.
+- **A request fails** if its script throws, it can't be sent, or a test fails. A 4xx or 5xx response alone doesn't, as in Postman, Insomnia and Bruno, because a request may well expect a 404. With `failOnHttpError` it fails a request that has no tests of its own, and one with tests is judged by them. A request that can't be found, or has merge conflicts, is an error.
+- **Stopping at the first failure** marks the rest "not run". The run can be stopped by hand too, and the request being sent is cancelled.
+- A streaming request is run through its Tests script, which opens the connection itself, and is skipped, with a reason, if it has none.
+- A run uses the collection as it's shown, saved or not.
+
+**The tab.** A collection opens in its own tab, listed under Collections in the sidebar and created from File > New > Collection…. The list on the left is the requests, with their method and, as a run goes, what became of each (passed, failed, error, skipped, not run) and how long it took. Requests are added from a picker, moved with their buttons or by dragging, duplicated to run again, and removed. Picking a request shows its response, headers, tests and console on the right, and a summary above the list says how the run went. Editing the list while a run is going isn't allowed, and editing it afterwards clears the results, which would no longer line up. Ctrl+Enter runs, and Ctrl+S saves.
+
+**End-to-end tests (later).** Stage-based tests grow out of collections, in the same files. The `stages` list is where they go: a stage that is code rather than a request, a per-stage switch for a request's own tests, and `always` for a stage that runs even after a failure. "Create a collection from this request" would make single-endpoint tests cheap to start. The same core runs collections for the command line.
 
 ### 6.6 Trust
 
@@ -576,7 +583,7 @@ Three panes, with a command palette for everything.
 - `Ctrl/Cmd+S` to save, with a clear unsaved indicator
 - Response pane can sit below or to the right
 - WebSocket and SSE responses show a filterable, timestamped event log. A WebSocket has a box under the log to send messages, with its saved messages to pick from.
-- **+ New request** opens a menu: HTTP request, Server-sent events or WebSocket
+- **+ New** opens a menu: HTTP request, Server-sent events or WebSocket, a curl command, or a collection
 - Light and dark themes, following the OS by default
 
 ### 8.1 History
@@ -631,7 +638,7 @@ auth:
 
 ### 8.5 curl in and out
 
-**Paste a curl command** (+ New request > From a curl command) to make a request. It's read and never run.
+**Paste a curl command** (+ New > From a curl command) to make a request. It's read and never run.
 
 - Bash, PowerShell and Windows' Command Prompt all quote differently, so the pasted command is read the way its shell would. The shell is worked out from the text and can be chosen. Browsers' "Copy as cURL" for Windows, with its `^"` for every quote, is read as Command Prompt. `curl.exe` commands with backticks, `$env:` or `@'...'@` here-strings are read as PowerShell. `$'...'` from browsers is read as Bash.
 - A shell's environment variables, `$TOKEN`, `$env:TOKEN` and `%TOKEN%`, become `{{TOKEN}}` variables, and the notes say so.
@@ -656,8 +663,12 @@ The menu is the system's own: the bar at the top of the screen on macOS and in t
 - **macOS** follows its own convention instead: About, Settings… (⌘,) and Quit are in the application menu, and there's a Window menu. Quit asks about unsaved work, as closing the window does.
 - Shortcuts: Ctrl+N a new HTTP request, Ctrl+Shift+N a new project, Ctrl+O open a project, Ctrl+S save, Ctrl+W close the tab, Ctrl+, Settings (⌘ on macOS). Ctrl+Enter sends, and is on the request bar rather than in a menu.
 - An item that doesn't apply is greyed out: most of them without a project, and Save, Rename, Delete, Close tab and Copy as curl without a request open. Rename and Delete need a saved request, and Copy as curl isn't offered for a WebSocket.
-- What's left on screen is what's used all the time: the project's name, the environment and its Variables button, + New request, and on a request Send and Save. The icons for the project actions, cookies, settings and importing, and the curl button, are in the menu instead.
+- What's left on screen is what's used all the time: the project's name, the environment and its Variables button, + New, and on a request Send and Save. The icons for the project actions, cookies, settings and importing, and the curl button, are in the menu instead.
 - The About box shows the name, version, licence and the project's address. A list of third-party licences will go there when there is one.
+
+### 8.7 Collections
+
+See section 6.5. The sidebar lists them below the request tree, a tab edits and runs each one, and File > New > Collection… and + New > Collection… make one. Rename, Delete, Save and Close tab in the File menu act on the open collection as on a request.
 
 ## 9. Postman import
 
@@ -682,7 +693,7 @@ Milestone 0 is repository and tooling setup. Each milestone after it ends with s
 4. **Scripting.** Pre, Post and Tests scripts, `run`, `skip`, console. *Done.*
 5. **Streaming.** SSE and WebSockets, including the event log and `socket` test API. *Done.*
 6. **Daily driver.** History, cookies, proxy and certs, OAuth 2, curl in/out, Postman import. **This completes v1.** Done in three parts. *All three parts are done: history, cookies, proxy and certificates; OAuth 2; and curl and Postman import.*
-7. **v2**, in an order to be decided after using v1 for a while.
+7. **v2**, in an order to be decided after using v1 for a while. *The collection runner is done.*
 
 ## 11. Performance targets
 
@@ -734,6 +745,7 @@ All made 2026-12-17.
 - **Requests have Pre, Post and Tests scripts.** Tests are about that request's own response. `run()` and `skip()` are available for calling and skipping requests.
 - **Stage-based tests are end-to-end tests in their own files, and are v2.** They will be the primary, visual mechanism for chaining requests.
 - **The name is FetchFerret.**
+- **Collections are first-class files**, lists of existing requests that can be reordered, with a request allowed more than once, and what a run's scripts set stays in the run.
 - **Versions are semantic**, starting at 0.1.0. See section 14.
 
 ## 14. Versioning

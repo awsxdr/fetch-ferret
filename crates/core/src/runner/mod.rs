@@ -13,7 +13,7 @@
 mod request;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::{
     future::Future,
@@ -604,6 +604,27 @@ pub async fn start_stream(
         session,
         prepared,
     })
+}
+
+/// Runs the Tests script of a streaming request, which opens and closes the connection itself,
+/// and everything around it. For a request that isn't being watched, such as in a collection.
+pub async fn run_stream_test(
+    setup: Arc<Setup>,
+    path: Option<String>,
+    request: HttpRequest,
+) -> RunReport {
+    let session = Arc::new(Session::new(
+        request.kind,
+        tokio::runtime::Handle::current(),
+    ));
+    let run = match start_stream(setup, session, path, request).await {
+        Ok(run) => run,
+        Err(report) => return *report,
+    };
+    let error = run.run_test().await;
+    let mut report = run.finish().await;
+    report.error = error.or(report.error);
+    report
 }
 
 impl StreamRun {

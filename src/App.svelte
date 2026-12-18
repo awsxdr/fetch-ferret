@@ -3,6 +3,8 @@
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { onMount } from "svelte";
   import { api } from "./lib/api";
+  import CollectionPane from "./lib/CollectionPane.svelte";
+  import { isCollectionDirty } from "./lib/collections";
   import Dialogs from "./lib/Dialogs.svelte";
   import Icon from "./lib/Icon.svelte";
   import RequestEditor from "./lib/RequestEditor.svelte";
@@ -38,8 +40,21 @@
       store.dialog.kind !== "settings"
     )
       return void (store.dialog = null);
-    if (!tab || store.pending || store.naming || store.dialog || !(event.ctrlKey || event.metaKey))
+    if (store.pending || store.naming || store.dialog || !(event.ctrlKey || event.metaKey)) return;
+    const collection = store.activeCollectionTab;
+    if (collection) {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        event.stopPropagation();
+        store.runCollection(collection);
+      } else if (event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        if (isCollectionDirty(collection) && !collection.changedOnDisk)
+          store.saveCollection(collection);
+      }
       return;
+    }
+    if (!tab) return;
     if (event.key === "Enter") {
       event.preventDefault();
       event.stopPropagation();
@@ -54,11 +69,12 @@
   // The menu greys out what doesn't apply to what's open.
   $effect(() => {
     const tab = store.active;
+    const collection = store.activeCollectionTab;
     api
       .setMenuState(
         !!store.project,
-        !!tab,
-        !!tab && !tab.untitled,
+        !!tab || !!collection,
+        !!collection || (!!tab && !tab.untitled),
         !!tab && tab.draft.kind !== "ws",
       )
       .catch(() => {});
@@ -74,11 +90,11 @@
     });
     const win = getCurrentWindow();
     const closing = win.onCloseRequested((event) => {
-      if (!store.tabs.some(isDirty)) return;
+      if (!store.hasUnsavedChanges()) return;
       event.preventDefault();
       // Already asking where to save something: let that finish first.
       if (store.naming) return;
-      store.confirmDiscard(store.tabs, () => win.destroy());
+      store.confirmDiscardAll(() => win.destroy());
     });
     return () => {
       changes.then((off) => off());
@@ -137,6 +153,21 @@
         <p class="warning">{warning}</p>
       {/each}
       <div class="tree"><Tree nodes={store.project.tree} /></div>
+      <div class="collections" data-collections>
+        <h3>Collections</h3>
+        {#each store.project.collections as name (name)}
+          <button
+            class:active={name === store.activeCollection}
+            title="collections/{name}.yaml"
+            data-collection={name}
+            onclick={() => store.openCollection(name)}
+          >
+            {name}
+          </button>
+        {:else}
+          <p class="hint">None yet. A collection runs requests one after another.</p>
+        {/each}
+      </div>
       <div class="new">
         <button
           aria-haspopup="menu"
@@ -146,7 +177,7 @@
             newMenu = !newMenu;
           }}
         >
-          + New request
+          + New
         </button>
         {#if newMenu}
           <div class="menu" role="menu">
@@ -172,6 +203,17 @@
             >
               From a curl command…
             </button>
+            <hr />
+            <button
+              role="menuitem"
+              data-new-collection
+              onclick={() => {
+                newMenu = false;
+                store.dialog = { kind: "newCollection" };
+              }}
+            >
+              Collection…
+            </button>
           </div>
         {/if}
       </div>
@@ -186,9 +228,25 @@
             <button aria-label="Close tab" onclick={() => store.close(tab)}>×</button>
           </div>
         {/each}
+        {#each store.collectionTabs as c (c.id)}
+          <div class="tab collection" class:active={c.name === store.activeCollection}>
+            <button
+              title="collections/{c.name}.yaml"
+              data-collection-tab={c.name}
+              onclick={() => (store.activeCollection = c.name)}
+            >
+              ▶ {c.name}{isCollectionDirty(c) ? " ●" : ""}
+            </button>
+            <button aria-label="Close tab" onclick={() => store.closeCollection(c)}>×</button>
+          </div>
+        {/each}
       </div>
       {#if store.error}<div class="banner error">{store.error}</div>{/if}
-      {#if store.active}
+      {#if store.activeCollectionTab}
+        {#key store.activeCollectionTab.id}
+          <CollectionPane collection={store.activeCollectionTab} />
+        {/key}
+      {:else if store.active}
         {@const tab = store.active}
         {#if tab.loadError}
           <div class="banner error">This file can't be read at the moment: {tab.loadError}</div>
@@ -245,7 +303,7 @@
           {/key}
         {/if}
       {:else}
-        <p class="empty">Select a request, or create one.</p>
+        <p class="empty">Select a request or a collection, or create one.</p>
       {/if}
     </main>
   </div>
@@ -256,7 +314,13 @@
 {#if store.pending}
   <div class="backdrop">
     <div class="modal" role="dialog" aria-label="Unsaved changes">
-      <p>Save changes to {store.pending.tabs.map((t) => t.untitled ?? t.path).join(", ")}?</p>
+      <p>
+        Save changes to
+        {[
+          ...store.pending.tabs.map((t) => t.untitled ?? t.path),
+          ...store.pending.collections.map((c) => `the collection ${c.name}`),
+        ].join(", ")}?
+      </p>
       <div class="actions">
         <button class="primary" onclick={() => store.resolvePending("save")}>Save</button>
         <button onclick={() => store.resolvePending("discard")}>Discard</button>
@@ -352,6 +416,41 @@
   .tree {
     flex: 1;
     overflow: auto;
+  }
+  .collections {
+    border-top: 1px solid var(--border);
+    padding: 6px 0;
+    max-height: 28%;
+    overflow: auto;
+  }
+  .collections h3 {
+    margin: 0;
+    padding: 2px 10px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+    text-transform: uppercase;
+  }
+  .collections button {
+    display: block;
+    width: 100%;
+    text-align: left;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    padding: 3px 10px 3px 18px;
+  }
+  .collections button:hover {
+    background: var(--hover);
+  }
+  .collections button.active {
+    background: var(--hover);
+    font-weight: 600;
+  }
+  .collections .hint {
+    margin: 2px 10px;
+    color: var(--muted);
+    font-size: 12px;
   }
   .new {
     margin: 8px;

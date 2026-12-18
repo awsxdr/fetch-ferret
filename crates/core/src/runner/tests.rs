@@ -10,15 +10,15 @@ use tokio::{
 };
 
 #[derive(Debug, Clone)]
-struct Seen {
-    method: String,
-    path: String,
-    headers: Vec<(String, String)>,
-    body: String,
+pub(crate) struct Seen {
+    pub(crate) method: String,
+    pub(crate) path: String,
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) body: String,
 }
 
 impl Seen {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
             .find(|(n, _)| n.eq_ignore_ascii_case(name))
@@ -93,8 +93,13 @@ async fn server() -> (u16, Arc<Mutex<Vec<Seen>>>) {
                     }
                     _ => format!(r#"{{"path":"{path}"}}"#),
                 };
+                // `/status/404` answers with that status.
+                let status: u16 = path
+                    .strip_prefix("/status/")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(200);
                 let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
                     reply.len()
                 );
                 let _ = socket.write_all(response.as_bytes()).await;
@@ -104,15 +109,15 @@ async fn server() -> (u16, Arc<Mutex<Vec<Seen>>>) {
     (port, seen)
 }
 
-struct Project {
-    dir: tempfile::TempDir,
-    seen: Arc<Mutex<Vec<Seen>>>,
-    values: Arc<Mutex<Values>>,
-    history: Arc<crate::history::History>,
+pub(crate) struct Project {
+    pub(crate) dir: tempfile::TempDir,
+    pub(crate) seen: Arc<Mutex<Vec<Seen>>>,
+    pub(crate) values: Arc<Mutex<Values>>,
+    pub(crate) history: Arc<crate::history::History>,
 }
 
 impl Project {
-    async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         let (port, seen) = server().await;
         let dir = tempfile::tempdir().unwrap();
         let project = Self {
@@ -197,18 +202,31 @@ impl Project {
         self.scope("project.yaml", config)
     }
 
-    fn request(self, path: &str, request: HttpRequest) -> Self {
+    pub(crate) fn request(self, path: &str, request: HttpRequest) -> Self {
         let file = format!("requests/{path}{}", request.kind.suffix());
         self.write(&file, &yaml::new_request(&request).unwrap());
         self
     }
 
-    fn setup(&self) -> Arc<Setup> {
+    pub(crate) fn setup(&self) -> Arc<Setup> {
         Setup::new(
             self.dir.path().to_path_buf(),
             None,
             Arc::new(|_| None),
             self.values.clone(),
+            Arc::default(),
+            Arc::default(),
+            self.history.clone(),
+        )
+    }
+
+    /// A setup with its own variables, as a collection's run has.
+    pub(crate) fn setup_with(&self, values: Values) -> Arc<Setup> {
+        Setup::new(
+            self.dir.path().to_path_buf(),
+            None,
+            Arc::new(|_| None),
+            Arc::new(Mutex::new(values)),
             Arc::default(),
             Arc::default(),
             self.history.clone(),
@@ -225,12 +243,12 @@ impl Project {
         self.values.lock().unwrap().script.get(name).cloned()
     }
 
-    fn requests(&self) -> Vec<Seen> {
+    pub(crate) fn requests(&self) -> Vec<Seen> {
         self.seen.lock().unwrap().clone()
     }
 }
 
-fn get(path: &str) -> HttpRequest {
+pub(crate) fn get(path: &str) -> HttpRequest {
     HttpRequest {
         method: "GET".into(),
         url: format!("{{{{base}}}}{path}"),
@@ -238,7 +256,7 @@ fn get(path: &str) -> HttpRequest {
     }
 }
 
-fn scripted(path: &str, pre: &str, post: &str, tests: &str) -> HttpRequest {
+pub(crate) fn scripted(path: &str, pre: &str, post: &str, tests: &str) -> HttpRequest {
     HttpRequest {
         scripts: Scripts {
             pre: pre.into(),

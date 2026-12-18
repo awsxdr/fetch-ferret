@@ -164,7 +164,7 @@ impl BodyType {
     }
 }
 
-fn text(v: Option<&Value>, what: &str) -> Result<String, String> {
+pub(crate) fn text(v: Option<&Value>, what: &str) -> Result<String, String> {
     match v {
         None => Ok(String::new()),
         Some(Value::Scalar { text, plain })
@@ -177,7 +177,7 @@ fn text(v: Option<&Value>, what: &str) -> Result<String, String> {
     }
 }
 
-fn boolean(v: Option<&Value>, what: &str) -> Result<Option<bool>, String> {
+pub(crate) fn boolean(v: Option<&Value>, what: &str) -> Result<Option<bool>, String> {
     match v {
         None => Ok(None),
         Some(v) => match text(Some(v), what)?.as_str() {

@@ -1,6 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { HttpRequest } from "./bindings/HttpRequest";
 import type { Batch } from "./bindings/Batch";
+import type { Collection } from "./bindings/Collection";
+import type { LoadedCollection } from "./bindings/LoadedCollection";
+import type { RunOutcome } from "./bindings/RunOutcome";
 import type { CookieInfo } from "./bindings/CookieInfo";
 import type { PostmanImport } from "./bindings/PostmanImport";
 import type { PostmanReportItem } from "./bindings/PostmanReportItem";
@@ -92,6 +95,16 @@ export const api = {
   inheritedHeaders: (path: Path, headers: Param[]) =>
     invoke<InheritedHeader[]>("inherited_headers", { path, headers }),
   loadScope: (file: string) => invoke<LoadedScope>("load_scope", { file }),
+  loadCollection: (name: string) => invoke<LoadedCollection>("load_collection", { name }),
+  saveCollection: (name: string, base: string | null, collection: Collection) =>
+    invoke<SaveResult>("save_collection", { name, base, collection }),
+  createCollection: (name: string) => invoke<string>("create_collection", { name }),
+  renameCollection: (name: string, newName: string) =>
+    invoke<string>("rename_collection", { name, newName }),
+  deleteCollection: (name: string) => invoke<void>("delete_collection", { name }),
+  /** Runs a collection as it's shown. `id` is for progress events and for cancelling. */
+  runCollection: (id: string, collection: Collection) =>
+    invoke<RunOutcome>("run_collection", { id, collection }),
   saveScope: (file: string, base: string | null, config: ScopeConfig) =>
     invoke<SaveResult>("save_scope", { file, base, config }),
   saveScopes: (changes: ScopeChange[]) => invoke<void>("save_scopes", { changes }),

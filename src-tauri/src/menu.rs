@@ -75,6 +75,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<(Menu<Wry>, Items)> {
     let new_ws = make("new-ws", "WebSocket request", None, false)?;
     let new_curl = make("new-curl", "From a curl command…", None, false)?;
     let new_environment = make("new-environment", "Environment…", None, false)?;
+    let new_collection = make("new-collection", "Collection…", None, false)?;
     let save = make("save", "Save", Some("CmdOrCtrl+S"), false)?;
     let rename = make("rename", "Rename…", None, false)?;
     let delete = make("delete", "Delete…", None, false)?;
@@ -97,6 +98,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<(Menu<Wry>, Items)> {
         &[
             &new_project,
             &request as &dyn IsMenuItem<Wry>,
+            &new_collection,
             &new_environment,
         ],
     )?;
@@ -183,6 +185,7 @@ pub fn set_menu_state(
         "new-ws",
         "new-curl",
         "new-environment",
+        "new-collection",
         "variables",
         "project-settings",
         "cookies",

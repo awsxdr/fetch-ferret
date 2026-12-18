@@ -2,6 +2,7 @@
 //!
 //! This crate must not depend on Tauri: it will also back the v2 CLI and MCP server.
 
+pub mod collection;
 pub mod cookies;
 pub mod curl;
 pub mod history;

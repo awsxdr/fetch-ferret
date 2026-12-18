@@ -10,6 +10,7 @@ use std::{
 };
 
 use fetchferret_core::{
+    collection::{self, Collection, ProgressEvent, RunOutcome},
     cookies::CookieInfo,
     curl::{self, CurlShell},
     history::{HistoryEntry, HistorySummary},
@@ -19,7 +20,9 @@ use fetchferret_core::{
     network::{Network, NetworkSettings},
     oauth,
     postman::{self, PostmanImport},
-    project::{self, LoadedRequest, LoadedScope, Project, SaveResult, ScopeChange},
+    project::{
+        self, LoadedCollection, LoadedRequest, LoadedScope, Project, SaveResult, ScopeChange,
+    },
     runner::{self, RunReport, Setup, StreamRun},
     script::Cancel,
     stream::{Batch, Session},
@@ -103,6 +106,94 @@ fn create_project(app: AppHandle, state: State<AppState>, path: String) -> Resul
     state.close_streams();
     watch(&app, &state, root)?;
     Ok(project)
+}
+
+#[tauri::command]
+fn load_collection(state: State<AppState>, name: String) -> Result<LoadedCollection, String> {
+    project::load_collection(&state.root()?, &name)
+}
+
+#[tauri::command]
+fn save_collection(
+    state: State<AppState>,
+    name: String,
+    base: Option<String>,
+    collection: Collection,
+) -> Result<SaveResult, String> {
+    project::save_collection(&state.root()?, &name, base.as_deref(), &collection)
+}
+
+#[tauri::command]
+fn create_collection(state: State<AppState>, name: String) -> Result<String, String> {
+    let name = name.trim().to_string();
+    project::create_collection(&state.root()?, &name)?;
+    Ok(name)
+}
+
+#[tauri::command]
+fn rename_collection(
+    state: State<AppState>,
+    name: String,
+    new_name: String,
+) -> Result<String, String> {
+    project::rename_collection(&state.root()?, &name, &new_name)
+}
+
+/// Moves a collection to the recycle bin. The requests it lists aren't touched.
+#[tauri::command]
+fn delete_collection(state: State<AppState>, name: String) -> Result<(), String> {
+    let file = project::collection_path(&state.root()?, &name)?;
+    trash::delete(&file).map_err(|e| format!("couldn't move {name} to the recycle bin: {e}"))
+}
+
+/// Runs a collection as it's shown, saved or not. What its scripts set stays in the run: it
+/// starts with what's typed in this session and none of what scripts have set, and gives
+/// nothing back. `id` names the tab, for progress and for cancelling.
+#[tauri::command]
+async fn run_collection(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    store: State<'_, variables::Store>,
+    id: String,
+    collection: Collection,
+) -> Result<RunOutcome, String> {
+    let root = state.root()?;
+    let environment = store.environment(&root);
+    let session = store
+        .session(&root, environment.as_deref())
+        .lock()
+        .unwrap()
+        .clone();
+    let cancel = Arc::new(Cancel::default());
+    state
+        .in_flight
+        .lock()
+        .unwrap()
+        .insert(id.clone(), cancel.clone());
+    let setup = Setup::new(
+        root.clone(),
+        environment.clone(),
+        variables::system(),
+        Arc::new(Mutex::new(collection::fresh_values(&session))),
+        cancel,
+        store.network(&root, environment.as_deref()),
+        store.history(&root),
+    );
+    let (events, tab) = (app.clone(), id.clone());
+    let outcome = collection::run(setup, &collection, move |progress| {
+        let _ = events.emit(
+            "collection-progress",
+            ProgressEvent {
+                id: tab.clone(),
+                progress,
+            },
+        );
+    })
+    .await;
+    state.in_flight.lock().unwrap().remove(&id);
+    // Every request that ran is in its own history now.
+    let _ = app.emit("history-changed", ());
+    outcome
 }
 
 /// Reads the Postman exports at `paths` and converts them, without writing anything.
@@ -863,6 +954,12 @@ pub fn run() {
             list_cookies,
             delete_cookie,
             add_cookie,
+            load_collection,
+            save_collection,
+            create_collection,
+            rename_collection,
+            delete_collection,
+            run_collection,
             postman_preview,
             postman_import,
             menu::set_menu_state,

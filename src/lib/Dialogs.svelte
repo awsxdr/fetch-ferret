@@ -7,6 +7,7 @@
   import { store } from "./store.svelte";
   import CookiesDialog from "./CookiesDialog.svelte";
   import AboutDialog from "./AboutDialog.svelte";
+  import AddRequestDialog from "./AddRequestDialog.svelte";
   import CurlCopyDialog from "./CurlCopyDialog.svelte";
   import CurlImportDialog from "./CurlImportDialog.svelte";
   import HistoryDialog from "./HistoryDialog.svelte";
@@ -30,7 +31,12 @@
     busy = false;
     config = null;
     section = "Headers";
-    name = current?.kind === "rename" ? current.path.replace(/\.http\.yaml$/, "") : "";
+    name =
+      current?.kind === "rename"
+        ? current.path.replace(/\.http\.yaml$/, "")
+        : current?.kind === "renameCollection"
+          ? current.name
+          : "";
     if (current?.kind === "scope") {
       api.loadScope(current.file).then(
         (loaded) => {
@@ -72,6 +78,10 @@
     if (current?.kind === "rename") run(() => store.rename(current.path, name));
     else if (current?.kind === "delete") run(() => store.deleteRequest(current.path));
     else if (current?.kind === "newEnvironment") run(() => store.createEnvironment(name));
+    else if (current?.kind === "newCollection") run(() => store.createCollection(name));
+    else if (current?.kind === "renameCollection")
+      run(() => store.renameCollection(current.name, name));
+    else if (current?.kind === "deleteCollection") run(() => store.deleteCollection(current.name));
     else if (current?.kind === "scope") saveScope(current.file);
   }
 </script>
@@ -84,6 +94,8 @@
   <CookiesDialog />
 {:else if dialog?.kind === "settings"}
   <SettingsDialog />
+{:else if dialog?.kind === "addRequest"}
+  <AddRequestDialog />
 {:else if dialog?.kind === "about"}
   <AboutDialog />
 {:else if dialog?.kind === "postman"}
@@ -109,6 +121,39 @@
         </div>
       {:else if dialog.kind === "delete"}
         <p>Move <code>{dialog.path}</code> to the recycle bin?</p>
+        {#if error}<p class="error">{error}</p>{/if}
+        <div class="actions">
+          <button class="primary" disabled={busy}>Delete</button>
+          <button type="button" onclick={() => (store.dialog = null)}>Cancel</button>
+        </div>
+      {:else if dialog.kind === "newCollection"}
+        <label>
+          New collection
+          <!-- svelte-ignore a11y_autofocus -->
+          <input autofocus placeholder="Checkout flow" spellcheck="false" bind:value={name} />
+        </label>
+        <p class="hint">A list of requests to run one after another. You choose which ones next.</p>
+        {#if error}<p class="error">{error}</p>{/if}
+        <div class="actions">
+          <button class="primary" disabled={!name.trim() || busy}>Create</button>
+          <button type="button" onclick={() => (store.dialog = null)}>Cancel</button>
+        </div>
+      {:else if dialog.kind === "renameCollection"}
+        <label>
+          Rename the collection to
+          <!-- svelte-ignore a11y_autofocus -->
+          <input autofocus spellcheck="false" bind:value={name} />
+        </label>
+        {#if error}<p class="error">{error}</p>{/if}
+        <div class="actions">
+          <button class="primary" disabled={!name.trim() || busy}>Rename</button>
+          <button type="button" onclick={() => (store.dialog = null)}>Cancel</button>
+        </div>
+      {:else if dialog.kind === "deleteCollection"}
+        <p>
+          Move the collection <code>{dialog.name}</code> to the recycle bin? The requests in it aren't
+          touched.
+        </p>
         {#if error}<p class="error">{error}</p>{/if}
         <div class="actions">
           <button class="primary" disabled={busy}>Delete</button>
