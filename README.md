@@ -60,7 +60,7 @@ git tag v0.2.0
 git push origin main v0.2.0
 ```
 
-Pushing the tag runs the [Release workflow](.github/workflows/release.yml), which checks that the tag matches the version, builds installers for Windows, macOS and Linux, and attaches them to a **draft** release. Edit the draft's notes (the starting text is [.github/release-notes.md](.github/release-notes.md)) and publish it when you're happy.
+Pushing the tag runs the [Release workflow](.github/workflows/release.yml), which checks that the tag matches the version, builds installers for Windows, macOS and Linux, and attaches them to a **draft** release. The files are named `FetchFerret-<version>-<platform>.<ext>`, such as `FetchFerret-0.2.0-windows-x64-setup.exe`, `FetchFerret-0.2.0-linux-x64.AppImage` and `FetchFerret-0.2.0-macos.dmg`. Edit the draft's notes (the starting text is [.github/release-notes.md](.github/release-notes.md)) and publish it when you're happy.
 
 To try the build without releasing anything, run the workflow by hand from the Actions tab. The installers are attached to that run.
 

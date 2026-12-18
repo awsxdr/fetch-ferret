@@ -1,4 +1,4 @@
-# Builds installers for every platform.
+# Builds installers for every platform, named FetchFerret-<version>-<platform>.<ext>.
 #
 # Push a tag like v0.2.0 to make a draft GitHub release with the installers attached. Review the
 # draft, then publish it. Running this workflow by hand (Actions > Release > Run workflow) builds
@@ -54,17 +54,25 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # `slug` is what the files are called: FetchFerret-<version>-<slug>.<ext>. The macOS
+          # build runs on both Apple silicon and Intel, so it has no architecture in its name.
           - name: Windows
             os: windows-latest
             args: ""
+            slug: windows-x64
+            bundle: target/release/bundle
             portable: true
           - name: macOS
             os: macos-latest
             args: --target universal-apple-darwin
+            slug: macos
+            bundle: target/universal-apple-darwin/release/bundle
             portable: false
           - name: Linux
             os: ubuntu-latest
             args: ""
+            slug: linux-x64
+            bundle: target/release/bundle
             portable: false
     runs-on: ${{ matrix.os }}
     permissions:
@@ -98,15 +106,52 @@ jobs:
 
       - run: npm ci
 
+      # This only builds. The files are named and uploaded below, because the action can't
+      # choose the names.
       - uses: tauri-apps/tauri-action@v1
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
         with:
-          releaseId: ${{ needs.draft.outputs.release-id }}
-          # These describe the release made by the draft job. The action checks them against it.
-          releaseDraft: true
-          prerelease: true
           args: ${{ matrix.args }}
+
+      - name: Name the files
+        shell: bash
+        env:
+          BUNDLE: ${{ matrix.bundle }}
+          SLUG: ${{ matrix.slug }}
+          PORTABLE: ${{ matrix.portable }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          mkdir dist
+          for f in "$BUNDLE"/nsis/*-setup.exe "$BUNDLE"/msi/*.msi "$BUNDLE"/appimage/*.AppImage \
+                   "$BUNDLE"/deb/*.deb "$BUNDLE"/rpm/*.rpm "$BUNDLE"/dmg/*.dmg; do
+            [ -e "$f" ] || continue
+            case "$f" in
+              *-setup.exe) ext="-setup.exe" ;;
+              *) ext=".${f##*.}" ;;
+            esac
+            cp "$f" "dist/FetchFerret-$version-$SLUG$ext"
+          done
           # A portable .exe is handy on Windows. On the others the bare binary is no use.
-          uploadPlainBinary: ${{ matrix.portable }}
-          uploadWorkflowArtifacts: true
+          if [ "$PORTABLE" = "true" ]; then
+            cp target/release/fetchferret.exe "dist/FetchFerret-$version-$SLUG-portable.exe"
+          fi
+          ls -l dist
+          [ -n "$(ls dist)" ] || { echo "No installers were built"; exit 1; }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FetchFerret-${{ matrix.slug }}
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Attach to the draft release
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.draft.outputs.release-id }}
+        run: |
+          for f in dist/*; do
+            gh api -X POST -H "Content-Type: application/octet-stream" \
+              "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$(basename "$f")" \
+              --input "$f" --silent
+          done
