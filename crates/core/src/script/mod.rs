@@ -38,8 +38,32 @@ const PRELUDE: &str = include_str!("prelude.js");
 /// Output is cut off past this many lines, so a loop that logs can't exhaust memory.
 const MAX_CONSOLE_LINES: usize = 2000;
 
+pub type Reply<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+/// A live connection, for a script that tests a streaming request.
+pub trait Socket: Send + Sync + 'static {
+    /// Opens the connection, or returns the one that's open. The reply is the handshake's
+    /// response, as JSON.
+    fn connect(&self) -> Reply<Result<String, String>>;
+    fn send(&self, text: String) -> Reply<Result<(), String>>;
+    /// The next message that hasn't been looked at, or why there isn't one.
+    fn recv(&self, timeout: Duration) -> Reply<SocketRecv>;
+    fn close(&self) -> Reply<()>;
+}
+
+pub enum SocketRecv {
+    /// The message, as JSON.
+    Message(String),
+    Timeout,
+    Closed,
+}
+
 /// What a script can reach outside its own sandbox.
 pub trait Host: Send + Sync + 'static {
+    /// The connection to test, if this script is testing a streaming request.
+    fn socket(&self) -> Option<Arc<dyn Socket>> {
+        None
+    }
     /// The value of a variable, or `None` if nothing has a value for it.
     fn get(&self, name: &str) -> Result<Option<String>, String>;
     fn set(&self, name: &str, value: String);
@@ -587,6 +611,55 @@ fn install<'js>(bridge: &Object<'js>, b: Bridge) -> JsResult<()> {
             }
         }),
     )?;
+
+    if let Some(socket) = host.socket() {
+        bridge.set("hasSocket", true)?;
+        let encode = |r: Result<String, String>| match r {
+            Ok(text) => format!("O{text}"),
+            Err(message) => format!("E{message}"),
+        };
+        let k = socket.clone();
+        bridge.set(
+            "socketConnect",
+            Func::from(Async(move || {
+                let reply = k.connect();
+                async move { encode(reply.await) }
+            })),
+        )?;
+        let k = socket.clone();
+        bridge.set(
+            "socketSend",
+            Func::from(Async(move |text: String| {
+                let reply = k.send(text);
+                async move { encode(reply.await.map(|()| String::new())) }
+            })),
+        )?;
+        let k = socket.clone();
+        bridge.set(
+            "socketRecv",
+            Func::from(Async(move |ms: f64| {
+                let reply = k.recv(Duration::from_millis(ms.max(0.0) as u64));
+                async move {
+                    match reply.await {
+                        SocketRecv::Message(json) => format!("M{json}"),
+                        SocketRecv::Timeout => "T".to_string(),
+                        SocketRecv::Closed => "C".to_string(),
+                    }
+                }
+            })),
+        )?;
+        let k = socket;
+        bridge.set(
+            "socketClose",
+            Func::from(Async(move || {
+                let reply = k.close();
+                async move {
+                    reply.await;
+                    "O".to_string()
+                }
+            })),
+        )?;
+    }
 
     let h = host;
     bridge.set(

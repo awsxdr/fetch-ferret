@@ -53,6 +53,24 @@ describe("script autocomplete", () => {
     expect(labels("", "tests")).toContain("res");
   });
 
+  it("offers socket only in the Tests script of a streaming request", () => {
+    expect(suggest("", "tests", true)?.options.map((o) => o.label)).toContain("socket");
+    expect(labels("", "tests")).not.toContain("socket");
+    expect(suggest("", "post", true)?.options.map((o) => o.label)).not.toContain("socket");
+    expect(suggest("socket.", "tests", true)?.options.map((o) => o.label)).toEqual([
+      "connect",
+      "send",
+      "expect",
+      "close",
+    ]);
+    expect(suggest("socket.", "tests", false)).toBeNull();
+  });
+
+  it("offers res.messages only for streaming requests", () => {
+    expect(suggest("res.", "post", true)?.options.map((o) => o.label)).toContain("messages");
+    expect(labels("res.")).not.toContain("messages");
+  });
+
   it("stays quiet where it has nothing to say", () => {
     expect(suggest("somethingElse.", "post")).toBeNull();
     expect(suggest("const a = res.json().", "post")).toBeNull();

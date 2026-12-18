@@ -35,41 +35,34 @@
       <button
         class="item"
         style:padding-left="{8 + depth * 14}px"
-        disabled={node.kind !== "http"}
-        title={node.conflicted
-          ? "This file has merge conflicts"
-          : node.kind === "http"
-            ? node.path
-            : "WebSocket and SSE requests arrive in milestone 5"}
+        title={node.conflicted ? "This file has merge conflicts" : node.path}
         onclick={() => store.openRequest(node.path)}
       >
         {#if node.conflicted}
           <span class="method warn">!!</span>
         {:else}
-          <span class="method {node.method}">
+          <span class="method {node.kind === 'http' ? node.method : node.kind}">
             {node.kind === "http" ? (node.method ?? "!") : node.kind}
           </span>
         {/if}
         <span class="name">{node.name}</span>
       </button>
-      {#if node.kind === "http"}
-        <span class="actions">
-          <button
-            title="Rename"
-            aria-label="Rename {node.path}"
-            onclick={() => (store.dialog = { kind: "rename", path: node.path })}
-          >
-            <Icon name="rename" />
-          </button>
-          <button
-            title="Delete"
-            aria-label="Delete {node.path}"
-            onclick={() => (store.dialog = { kind: "delete", path: node.path })}
-          >
-            <Icon name="delete" />
-          </button>
-        </span>
-      {/if}
+      <span class="actions">
+        <button
+          title="Rename"
+          aria-label="Rename {node.path}"
+          onclick={() => (store.dialog = { kind: "rename", path: node.path })}
+        >
+          <Icon name="rename" />
+        </button>
+        <button
+          title="Delete"
+          aria-label="Delete {node.path}"
+          onclick={() => (store.dialog = { kind: "delete", path: node.path })}
+        >
+          <Icon name="delete" />
+        </button>
+      </span>
     </div>
   {/if}
 {/each}
@@ -148,5 +141,11 @@
   }
   .DELETE {
     color: #d14b4b;
+  }
+  .sse {
+    color: #8a5fd1;
+  }
+  .ws {
+    color: #17a2a2;
   }
 </style>

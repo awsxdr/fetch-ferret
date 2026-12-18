@@ -1,5 +1,8 @@
 <script lang="ts">
   import CodeEditor from "./CodeEditor.svelte";
+  import ConsoleView from "./ConsoleView.svelte";
+  import StreamPane from "./StreamPane.svelte";
+  import TestsView from "./TestsView.svelte";
   import type { Tab } from "./store.svelte";
 
   let { tab }: { tab: Tab } = $props();
@@ -36,7 +39,9 @@
   }
 </script>
 
-{#if tab.sending}
+{#if tab.draft.kind !== "http"}
+  <StreamPane {tab} />
+{:else if tab.sending}
   <p class="empty">Sending…</p>
 {:else if tab.response || tab.sendError || tab.tests.length || tab.console.length}
   <div class="summary">
@@ -81,27 +86,9 @@
       </table>
     </div>
   {:else if section === "Tests"}
-    <ul class="scroll tests">
-      {#each tab.tests as t, i (i)}
-        <li class:fail={!t.passed}>
-          <span class="mark" class:ok={t.passed} class:bad={!t.passed}>{t.passed ? "✓" : "✗"}</span>
-          <div>
-            <span data-test={t.name}>{t.name}</span>
-            <span class="source">{t.script}</span>
-            {#if !t.passed}<pre class="why">{t.message}</pre>{/if}
-          </div>
-        </li>
-      {/each}
-    </ul>
+    <TestsView tests={tab.tests} />
   {:else if section === "Console"}
-    <div class="scroll console">
-      {#each tab.console as line, i (i)}
-        <div class="line {line.level}">
-          <span class="source">{line.script}</span>
-          <pre>{line.text}</pre>
-        </div>
-      {/each}
-    </div>
+    <ConsoleView lines={tab.console} />
   {:else if tab.response}
     {@const r = tab.response}
     {#if r.binary}
@@ -177,63 +164,5 @@
   }
   td {
     word-break: break-all;
-  }
-  .tests {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-  }
-  .tests li {
-    display: flex;
-    gap: 8px;
-    padding: 3px 0;
-  }
-  .mark {
-    font-weight: 700;
-    width: 1.2em;
-    flex-shrink: 0;
-  }
-  .source {
-    color: var(--muted);
-    font-size: 11px;
-    margin-left: 8px;
-  }
-  pre {
-    margin: 0;
-    font-family: var(--mono);
-    font-size: 12px;
-    white-space: pre-wrap;
-    word-break: break-word;
-  }
-  .why {
-    color: #d14b4b;
-    margin-top: 2px;
-  }
-  .console {
-    display: grid;
-    grid-template-columns: max-content minmax(0, 1fr);
-    column-gap: 12px;
-    align-content: start;
-  }
-  .console .line {
-    display: contents;
-  }
-  .console .line .source,
-  .console .line pre {
-    padding: 2px 0;
-    border-bottom: 1px solid var(--border);
-  }
-  .console .line .source {
-    margin: 0;
-  }
-  .line.warn pre {
-    color: #b8860b;
-  }
-  .line.error pre {
-    color: #d14b4b;
-  }
-  .line.info pre,
-  .line.debug pre {
-    color: var(--muted);
   }
 </style>

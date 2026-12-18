@@ -6,9 +6,71 @@ struct Fake {
     vars: Mutex<HashMap<String, String>>,
     console: Mutex<Vec<ConsoleLine>>,
     delay: Duration,
+    socket: Mutex<Option<Arc<FakeSocket>>>,
+}
+
+/// A connection that already has messages waiting, and records what's sent.
+#[derive(Default)]
+struct FakeSocket {
+    inbound: Mutex<std::collections::VecDeque<String>>,
+    sent: Mutex<Vec<String>>,
+    connects: std::sync::atomic::AtomicUsize,
+    closed: AtomicBool,
+    /// With nothing left to receive, report the connection closed instead of waiting.
+    closes_when_empty: bool,
+}
+
+impl FakeSocket {
+    fn with(messages: &[(&str, &str)]) -> Arc<Self> {
+        let socket = Self::default();
+        for (label, data) in messages {
+            let json =
+                serde_json::json!({"data": data, "label": label, "id": null, "binary": false});
+            socket.inbound.lock().unwrap().push_back(json.to_string());
+        }
+        Arc::new(socket)
+    }
+}
+
+impl Socket for FakeSocket {
+    fn connect(&self) -> Reply<Result<String, String>> {
+        self.connects.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {
+            Ok(r#"{"status":101,"statusText":"Switching Protocols","headers":[["upgrade","websocket"]],"durationMs":0,"size":0,"body":"","truncated":false,"binary":false}"#.into())
+        })
+    }
+    fn send(&self, text: String) -> Reply<Result<(), String>> {
+        self.sent.lock().unwrap().push(text);
+        Box::pin(async { Ok(()) })
+    }
+    fn recv(&self, timeout: Duration) -> Reply<SocketRecv> {
+        let next = self.inbound.lock().unwrap().pop_front();
+        let closes = self.closes_when_empty;
+        Box::pin(async move {
+            match next {
+                Some(json) => SocketRecv::Message(json),
+                None if closes => SocketRecv::Closed,
+                None => {
+                    tokio::time::sleep(timeout).await;
+                    SocketRecv::Timeout
+                }
+            }
+        })
+    }
+    fn close(&self) -> Reply<()> {
+        self.closed.store(true, Ordering::SeqCst);
+        Box::pin(async {})
+    }
 }
 
 impl Host for Fake {
+    fn socket(&self) -> Option<Arc<dyn Socket>> {
+        self.socket
+            .lock()
+            .unwrap()
+            .clone()
+            .map(|s| s as Arc<dyn Socket>)
+    }
     fn get(&self, name: &str) -> Result<Option<String>, String> {
         if name == "broken" {
             return Err("unresolved variables: nested".into());
@@ -57,6 +119,7 @@ impl Fixture {
                 vars: Mutex::default(),
                 console: Mutex::default(),
                 delay: Duration::ZERO,
+                socket: Mutex::default(),
             }),
             // The defaults, so that a slow machine doesn't fail a test that isn't about limits.
             // Tests that are about a limit set a short one.
@@ -96,11 +159,16 @@ impl Fixture {
         self.res = Some(json.into());
         self
     }
+    fn socket(self, socket: Arc<FakeSocket>) -> Self {
+        *self.host.socket.lock().unwrap() = Some(socket);
+        self
+    }
     fn slow_requests(mut self, delay: Duration) -> Self {
         self.host = Arc::new(Fake {
             vars: Mutex::default(),
             console: Mutex::default(),
             delay,
+            socket: Mutex::default(),
         });
         self
     }
@@ -755,4 +823,200 @@ fn a_script_that_throws_null_is_not_blamed_on_memory() {
 async fn a_script_that_throws_null_says_so() {
     let o = Fixture::new().go("throw null").await;
     assert_eq!(o.error.as_deref(), Some("the script threw null"), "{o:?}");
+}
+
+// Testing streaming requests.
+#[tokio::test]
+async fn there_is_no_socket_unless_the_request_streams() {
+    let o = Fixture::new()
+        .go("test('none', () => expect(typeof socket).toBe('undefined'))")
+        .await;
+    assert!(o.tests[0].passed, "{o:?}");
+}
+
+#[tokio::test]
+async fn a_script_can_connect_send_expect_and_close() {
+    let socket = FakeSocket::with(&[
+        ("text", r#"{"type":"subscribed"}"#),
+        ("text", r#"{"type":"order.created","id":7}"#),
+    ]);
+    let f = Fixture::new().socket(socket.clone());
+    let o = f
+        .go("const handshake = await socket.connect();
+             vars.set('status', handshake.status);
+             await socket.send({ action: 'subscribe' });
+             await socket.send('plain text');
+             await socket.expect(m => m.type === 'subscribed');
+             const event = await socket.expect(m => m.type === 'order.created');
+             vars.set('id', event.id);
+             await socket.close();")
+        .await;
+    assert_eq!(o.error, None);
+    assert_eq!(f.get("status").as_deref(), Some("101"));
+    assert_eq!(f.get("id").as_deref(), Some("7"));
+    assert_eq!(
+        *socket.sent.lock().unwrap(),
+        [r#"{"action":"subscribe"}"#, "plain text"]
+    );
+    assert!(socket.closed.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn expect_skips_messages_that_do_not_match() {
+    let socket = FakeSocket::with(&[
+        ("text", "{\"n\":1}"),
+        ("text", "{\"n\":2}"),
+        ("text", "{\"n\":3}"),
+    ]);
+    let f = Fixture::new().socket(socket.clone());
+    let o = f
+        .go("const m = await socket.expect(m => m.n === 2); vars.set('n', m.n)")
+        .await;
+    assert_eq!(o.error, None);
+    assert_eq!(f.get("n").as_deref(), Some("2"));
+    // What was skipped is gone, but what came after is still there for the next expect.
+    let o = f
+        .go("const m = await socket.expect(m => true); vars.set('next', m.n)")
+        .await;
+    assert_eq!(o.error, None);
+    assert_eq!(f.get("next").as_deref(), Some("3"));
+}
+
+#[tokio::test]
+async fn expect_gives_the_predicate_text_as_text_and_describes_the_message() {
+    let socket = FakeSocket::with(&[("greeting", "hello there")]);
+    let f = Fixture::new().socket(socket);
+    let o = f
+        .go(
+            "const v = await socket.expect((value, info) => {
+                vars.set('type', typeof value); vars.set('event', info.event); vars.set('raw', info.raw);
+                return true;
+             });",
+        )
+        .await;
+    assert_eq!(o.error, None);
+    assert_eq!(f.get("type").as_deref(), Some("string"));
+    assert_eq!(f.get("event").as_deref(), Some("greeting"));
+    assert_eq!(f.get("raw").as_deref(), Some("hello there"));
+}
+
+#[tokio::test]
+async fn expect_can_use_an_async_predicate() {
+    let socket = FakeSocket::with(&[("text", "1")]);
+    let f = Fixture::new().socket(socket);
+    let o = f
+        .go("await socket.expect(async v => { await Promise.resolve(); return v === 1 })")
+        .await;
+    assert_eq!(o.error, None);
+}
+
+#[tokio::test]
+async fn a_timeout_says_what_arrived_instead() {
+    let socket = FakeSocket::with(&[("text", "{\"type\":\"other\"}")]);
+    let o = Fixture::new()
+        .socket(socket)
+        .go("await socket.expect(m => m.type === 'wanted', { timeout: '150ms' })")
+        .await;
+    let e = error(&o);
+    assert!(e.contains("no message matched within 150ms"), "{e}");
+    assert!(
+        e.contains("1 other message arrived") && e.contains("other"),
+        "{e}"
+    );
+}
+
+#[tokio::test]
+async fn a_timeout_with_nothing_received_says_so() {
+    let o = Fixture::new()
+        .socket(FakeSocket::with(&[]))
+        .go("await socket.expect(() => true, { timeout: 100 })")
+        .await;
+    let e = error(&o);
+    assert!(
+        e.contains("within 100 ms") && e.contains("No messages arrived"),
+        "{e}"
+    );
+}
+
+#[tokio::test]
+async fn waiting_for_a_message_is_not_charged_to_the_cpu_budget() {
+    let o = Fixture::new()
+        .cpu_limit(300)
+        .socket(FakeSocket::with(&[]))
+        .go("try { await socket.expect(() => true, { timeout: '1s' }) } catch {} vars.set('done', 1)")
+        .await;
+    assert_eq!(o.error, None);
+}
+
+#[tokio::test]
+async fn a_connection_that_closes_before_a_match_is_explained() {
+    let socket = Arc::new(FakeSocket {
+        closes_when_empty: true,
+        ..FakeSocket::default()
+    });
+    let o = Fixture::new()
+        .socket(socket)
+        .go("await socket.expect(() => true)")
+        .await;
+    assert!(error(&o).contains("the connection closed first"), "{o:?}");
+}
+
+#[tokio::test]
+async fn timeouts_can_be_written_several_ways() {
+    for (given, fine) in [
+        ("'1s'", true),
+        ("'250ms'", true),
+        ("'1m'", true),
+        ("500", true),
+        ("'soon'", false),
+    ] {
+        let o = Fixture::new()
+            .socket(FakeSocket::with(&[("text", "1")]))
+            .go(&format!(
+                "await socket.expect(() => true, {{ timeout: {given} }})"
+            ))
+            .await;
+        assert_eq!(o.error.is_none(), fine, "{given}: {o:?}");
+    }
+}
+
+#[tokio::test]
+async fn expect_needs_a_predicate() {
+    let o = Fixture::new()
+        .socket(FakeSocket::with(&[]))
+        .go("await socket.expect('nope')")
+        .await;
+    assert!(
+        error(&o).contains("predicate should be a function"),
+        "{o:?}"
+    );
+}
+
+#[tokio::test]
+async fn socket_calls_nobody_awaited_still_finish() {
+    let socket = FakeSocket::with(&[]);
+    let f = Fixture::new().socket(socket.clone());
+    let o = f.go("socket.send('late'); socket.send('later')").await;
+    assert_eq!(o.error, None);
+    assert_eq!(socket.sent.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_streaming_response_has_its_messages_parsed() {
+    let f = Fixture::new().res(
+        r#"{"status":101,"statusText":"","headers":[],"durationMs":5,"size":9,"body":"","truncated":false,
+            "binary":false,"messages":[{"data":"{\"a\":1}","event":"update","id":"3","binary":false},
+            {"data":"plain","event":"message","id":null,"binary":false}]}"#,
+    );
+    let o = f
+        .go(
+            "vars.set('count', res.messages.length); vars.set('a', res.messages[0].data.a);
+             vars.set('event', res.messages[0].event); vars.set('plain', res.messages[1].data)",
+        )
+        .await;
+    assert_eq!(o.error, None);
+    assert_eq!(f.get("count").as_deref(), Some("2"));
+    assert_eq!(f.get("a").as_deref(), Some("1"));
+    assert_eq!(f.get("event").as_deref(), Some("update"));
+    assert_eq!(f.get("plain").as_deref(), Some("plain"));
 }

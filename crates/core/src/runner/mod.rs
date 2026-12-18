@@ -20,6 +20,7 @@ use std::{
     path::PathBuf,
     pin::Pin,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use serde::Serialize;
@@ -27,9 +28,12 @@ use ts_rs::TS;
 
 use crate::{
     http::{self, HttpResponse},
-    model::HttpRequest,
+    model::{HttpRequest, RequestKind},
     project,
-    script::{self, Cancel, ConsoleLine, Host, Limits, Script, Skip, TestResult},
+    script::{
+        self, Cancel, ConsoleLine, Host, Limits, Script, Skip, Socket, SocketRecv, TestResult,
+    },
+    stream::{self, Session},
     vars::{Context, Values},
 };
 
@@ -120,7 +124,10 @@ pub async fn run(setup: Arc<Setup>, path: Option<String>, request: HttpRequest) 
 }
 
 fn strip_suffix(path: &str) -> String {
-    path.strip_suffix(".http.yaml").unwrap_or(path).to_string()
+    match RequestKind::of_path(path) {
+        Some(kind) => path.strip_suffix(kind.suffix()).unwrap_or(path).to_string(),
+        None => path.to_string(),
+    }
 }
 
 /// What `run()` hands to scripts.
@@ -129,9 +136,15 @@ struct RunHost {
     context: Arc<Context>,
     /// The requests being run, outermost first. The last one is this request.
     chain: Vec<String>,
+    /// The connection to test, for the Tests script of a streaming request.
+    socket: Option<Arc<dyn Socket>>,
 }
 
 impl Host for RunHost {
+    fn socket(&self) -> Option<Arc<dyn Socket>> {
+        self.socket.clone()
+    }
+
     fn get(&self, name: &str) -> Result<Option<String>, String> {
         let values = self.setup.values.lock().unwrap();
         self.context.resolve(name, &values)
@@ -199,14 +212,187 @@ async fn call(setup: Arc<Setup>, mut chain: Vec<String>, path: String) -> Result
     Ok(json.to_string())
 }
 
-type Step<'a> = (String, &'a str);
+/// The scripts a request runs, and what they need.
+struct Plan {
+    setup: Arc<Setup>,
+    chain: Vec<String>,
+    direct: bool,
+    context: Arc<Context>,
+    /// Label and source of each script, in the order they run.
+    pre: Vec<(String, String)>,
+    post: Vec<(String, String)>,
+    tests: Vec<(String, String)>,
+}
 
-fn non_empty<'a>(steps: impl IntoIterator<Item = (String, &'a String)>) -> Vec<Step<'a>> {
+fn non_empty<'a>(steps: impl IntoIterator<Item = (String, &'a String)>) -> Vec<(String, String)> {
     steps
         .into_iter()
         .filter(|(_, source)| !source.trim().is_empty())
-        .map(|(label, source)| (label, source.as_str()))
+        .map(|(label, source)| (label, source.clone()))
         .collect()
+}
+
+impl Plan {
+    fn load(
+        setup: Arc<Setup>,
+        chain: Vec<String>,
+        path: Option<&str>,
+        request: &HttpRequest,
+        direct: bool,
+    ) -> Result<Self, String> {
+        let context = Context::load(
+            &setup.root,
+            path,
+            setup.environment.as_deref(),
+            &*setup.system,
+        )?;
+        // Scripts of a request that was called by another are named after it.
+        let named = |what: &str| match (direct, chain.last()) {
+            (false, Some(path)) => format!("{path}: {what}"),
+            _ => what.to_string(),
+        };
+        let scopes = context.scope_scripts();
+        let own = &request.scripts;
+        let pre = non_empty(
+            scopes
+                .iter()
+                .map(|(name, s)| (named(&format!("{name} pre")), &s.pre))
+                .chain([(named("request pre"), &own.pre)]),
+        );
+        let post = non_empty(
+            [(named("request post"), &own.post)].into_iter().chain(
+                scopes
+                    .iter()
+                    .rev()
+                    .map(|(name, s)| (named(&format!("{name} post")), &s.post)),
+            ),
+        );
+        let tests = non_empty([(named("request tests"), &own.tests)]);
+        Ok(Self {
+            setup,
+            chain,
+            direct,
+            context: Arc::new(context),
+            pre,
+            post,
+            tests,
+        })
+    }
+
+    /// Runs one script, and keeps its test results.
+    async fn step(
+        &self,
+        label: &str,
+        source: &str,
+        skip: Skip,
+        req: String,
+        res: Option<String>,
+        socket: Option<Arc<dyn Socket>>,
+    ) -> script::Outcome {
+        let setup = &self.setup;
+        let host = Arc::new(RunHost {
+            setup: setup.clone(),
+            context: self.context.clone(),
+            chain: self.chain.clone(),
+            socket,
+        });
+        let outcome = script::execute(script::Run {
+            script: Script {
+                label: label.into(),
+                source: source.into(),
+            },
+            root: setup.root.clone(),
+            host,
+            cancel: setup.cancel.clone(),
+            limits: setup.limits.clone(),
+            skip,
+            environment: setup
+                .environment
+                .clone()
+                .unwrap_or_else(|| "Default".into()),
+            req: Some(req),
+            res,
+        })
+        .await;
+        setup
+            .collected
+            .lock()
+            .unwrap()
+            .tests
+            .extend(outcome.tests.clone());
+        outcome
+    }
+
+    /// Runs the Pre scripts, which can change `request`. `Err` is why the request shouldn't go
+    /// on: it was skipped, or a script failed.
+    async fn run_pre(&self, request: &mut HttpRequest) -> Result<(), Box<Finished>> {
+        let skip = if self.direct {
+            Skip::Ignored("this request was sent directly, not called by another".into())
+        } else {
+            Skip::Allowed
+        };
+        for (label, source) in &self.pre {
+            let outcome = self
+                .step(
+                    label,
+                    source,
+                    skip.clone(),
+                    request::to_json(request),
+                    None,
+                    None,
+                )
+                .await;
+            if let Some(reason) = outcome.skipped {
+                return Err(Box::new(Finished {
+                    skipped: Some(reason),
+                    ..Finished::default()
+                }));
+            }
+            if let Some(error) = outcome.error {
+                return Err(Box::new(Finished::failed(error)));
+            }
+            if let Some(json) = outcome.req
+                && let Err(e) = request::apply(request, &json)
+            {
+                return Err(Box::new(Finished::failed(e)));
+            }
+        }
+        Ok(())
+    }
+
+    /// Substitutes variables and applies inherited headers and auth.
+    fn prepare(&self, request: &HttpRequest) -> Result<HttpRequest, String> {
+        let values = self.setup.values.lock().unwrap().clone();
+        self.context.prepare(&values, request)
+    }
+
+    /// Runs the Post scripts, then the Tests if `with_tests`. Returns why one failed, if it did.
+    async fn run_after(
+        &self,
+        prepared: &HttpRequest,
+        res: Option<String>,
+        with_tests: bool,
+    ) -> Option<String> {
+        let ignored = Skip::Ignored("skip() only works in a pre-request script".into());
+        let req = request::to_json(prepared);
+        let tests = self.tests.iter().filter(|_| with_tests);
+        for (label, source) in self.post.iter().chain(tests) {
+            let outcome = self
+                .step(
+                    label,
+                    source,
+                    ignored.clone(),
+                    req.clone(),
+                    res.clone(),
+                    None,
+                )
+                .await;
+            if outcome.error.is_some() {
+                return outcome.error;
+            }
+        }
+        None
+    }
 }
 
 async fn execute(
@@ -216,105 +402,14 @@ async fn execute(
     mut request: HttpRequest,
     direct: bool,
 ) -> Finished {
-    let context = match Context::load(
-        &setup.root,
-        path.as_deref(),
-        setup.environment.as_deref(),
-        &*setup.system,
-    ) {
-        Ok(context) => Arc::new(context),
+    let plan = match Plan::load(setup.clone(), chain, path.as_deref(), &request, direct) {
+        Ok(plan) => plan,
         Err(e) => return Finished::failed(e),
     };
-    let host = Arc::new(RunHost {
-        setup: setup.clone(),
-        context: context.clone(),
-        chain: chain.clone(),
-    });
-    // Scripts of a request that was called by another are named after it.
-    let named = |what: &str| match (direct, chain.last()) {
-        (false, Some(path)) => format!("{path}: {what}"),
-        _ => what.to_string(),
-    };
-
-    // Pre scripts can change the request, but not the scripts it came with.
-    let own = request.scripts.clone();
-    let scopes = context.scope_scripts();
-    let pre = non_empty(
-        scopes
-            .iter()
-            .map(|(name, s)| (named(&format!("{name} pre")), &s.pre))
-            .chain([(named("request pre"), &own.pre)]),
-    );
-    let post = non_empty(
-        [(named("request post"), &own.post)].into_iter().chain(
-            scopes
-                .iter()
-                .rev()
-                .map(|(name, s)| (named(&format!("{name} post")), &s.post)),
-        ),
-    );
-    let tests = non_empty([(named("request tests"), &own.tests)]);
-
-    let step = |label: String, source: &str, skip: Skip, req: String, res: Option<String>| {
-        let setup = setup.clone();
-        let host = host.clone();
-        let source = source.to_string();
-        let environment = setup.environment.clone();
-        async move {
-            let outcome = script::execute(script::Run {
-                script: Script { label, source },
-                root: setup.root.clone(),
-                host,
-                cancel: setup.cancel.clone(),
-                limits: setup.limits.clone(),
-                skip,
-                environment: environment.unwrap_or_else(|| "Default".into()),
-                req: Some(req),
-                res,
-            })
-            .await;
-            setup
-                .collected
-                .lock()
-                .unwrap()
-                .tests
-                .extend(outcome.tests.clone());
-            outcome
-        }
-    };
-
-    let skip_in_pre = if direct {
-        Skip::Ignored("this request was sent directly, not called by another".into())
-    } else {
-        Skip::Allowed
-    };
-    for (label, source) in pre {
-        let outcome = step(
-            label,
-            source,
-            skip_in_pre.clone(),
-            request::to_json(&request),
-            None,
-        )
-        .await;
-        if let Some(reason) = outcome.skipped {
-            return Finished {
-                skipped: Some(reason),
-                ..Finished::default()
-            };
-        }
-        if let Some(error) = outcome.error {
-            return Finished::failed(error);
-        }
-        if let Some(json) = outcome.req
-            && let Err(e) = request::apply(&mut request, &json)
-        {
-            return Finished::failed(e);
-        }
+    if let Err(finished) = plan.run_pre(&mut request).await {
+        return *finished;
     }
-
-    let values = setup.values.lock().unwrap().clone();
-    let prepared = match context.prepare(&values, &request) {
+    let prepared = match plan.prepare(&request) {
         Ok(prepared) => prepared,
         Err(e) => return Finished::failed(e),
     };
@@ -326,30 +421,208 @@ async fn execute(
         Ok(response) => response,
         Err(e) => return Finished::failed(e),
     };
-
-    let after = Skip::Ignored("skip() only works in a pre-request script".into());
-    let req_json = request::to_json(&prepared);
     let res_json = serde_json::to_string(&response).ok();
-    let after_scripts = post.into_iter().chain(tests.into_iter().filter(|_| direct));
-    for (label, source) in after_scripts {
-        let outcome = step(
-            label,
-            source,
-            after.clone(),
-            req_json.clone(),
-            res_json.clone(),
-        )
-        .await;
-        if let Some(error) = outcome.error {
-            return Finished {
-                response: Some(response),
-                error: Some(error),
-                ..Finished::default()
-            };
-        }
-    }
+    let error = plan.run_after(&prepared, res_json, direct).await;
     Finished {
         response: Some(response),
+        error,
         ..Finished::default()
     }
+}
+
+// Streaming requests.
+
+/// A script's view of the connection it's testing.
+struct SessionSocket {
+    session: Arc<Session>,
+    root: PathBuf,
+    /// The request as it will be sent.
+    request: HttpRequest,
+}
+
+fn handshake_json(h: &stream::Handshake) -> String {
+    serde_json::json!({
+        "status": h.status,
+        "statusText": h.status_text,
+        "headers": h.headers,
+        "durationMs": 0,
+        "size": 0,
+        "body": "",
+        "truncated": false,
+        "binary": false,
+    })
+    .to_string()
+}
+
+impl Socket for SessionSocket {
+    fn connect(&self) -> script::Reply<Result<String, String>> {
+        let (session, root, request) = (
+            self.session.clone(),
+            self.root.clone(),
+            self.request.clone(),
+        );
+        Box::pin(async move {
+            if let (true, Some(handshake)) = (session.is_open(), session.handshake()) {
+                return Ok(handshake_json(&handshake));
+            }
+            session
+                .connect(root, request)
+                .await
+                .map(|h| handshake_json(&h))
+        })
+    }
+
+    fn send(&self, text: String) -> script::Reply<Result<(), String>> {
+        let result = self.session.send(text);
+        Box::pin(async move { result })
+    }
+
+    fn recv(&self, timeout: Duration) -> script::Reply<SocketRecv> {
+        let session = self.session.clone();
+        Box::pin(async move {
+            match session.recv(timeout).await {
+                stream::Recv::Message(m) => {
+                    SocketRecv::Message(serde_json::to_string(&m).unwrap_or_default())
+                }
+                stream::Recv::Timeout => SocketRecv::Timeout,
+                stream::Recv::Closed => SocketRecv::Closed,
+            }
+        })
+    }
+
+    fn close(&self) -> script::Reply<()> {
+        let session = self.session.clone();
+        Box::pin(async move {
+            session.disconnect();
+            session.closed().await;
+        })
+    }
+}
+
+/// A streaming request that has had its Pre scripts run and its variables substituted, and is
+/// ready to connect.
+pub struct StreamRun {
+    plan: Plan,
+    session: Arc<Session>,
+    prepared: HttpRequest,
+}
+
+/// Runs the Pre scripts of a streaming request. The caller then connects, or runs the test
+/// script, and finally calls [`StreamRun::finish`].
+pub async fn start_stream(
+    setup: Arc<Setup>,
+    session: Arc<Session>,
+    path: Option<String>,
+    mut request: HttpRequest,
+) -> Result<StreamRun, Box<RunReport>> {
+    let chain = path.iter().map(|p| strip_suffix(p)).collect();
+    let fail = |setup: &Arc<Setup>, message: String| {
+        let collected = std::mem::take(&mut *setup.collected.lock().unwrap());
+        Box::new(RunReport {
+            response: None,
+            error: Some(message),
+            tests: collected.tests,
+            console: collected.console,
+        })
+    };
+    let plan = Plan::load(setup.clone(), chain, path.as_deref(), &request, true)
+        .map_err(|e| fail(&setup, e))?;
+    if let Err(finished) = plan.run_pre(&mut request).await {
+        return Err(fail(&setup, finished.error.unwrap_or_default()));
+    }
+    let prepared = plan.prepare(&request).map_err(|e| fail(&setup, e))?;
+    Ok(StreamRun {
+        plan,
+        session,
+        prepared,
+    })
+}
+
+impl StreamRun {
+    pub fn session(&self) -> &Arc<Session> {
+        &self.session
+    }
+
+    /// Opens the connection, for use by hand.
+    pub async fn connect(&self) -> Result<stream::Handshake, String> {
+        let root = self.plan.setup.root.clone();
+        self.session.connect(root, self.prepared.clone()).await
+    }
+
+    /// What the scripts have written and tested so far, which isn't included again later.
+    pub fn report_so_far(&self, error: Option<String>) -> RunReport {
+        let collected = std::mem::take(&mut *self.plan.setup.collected.lock().unwrap());
+        RunReport {
+            response: None,
+            error,
+            tests: collected.tests,
+            console: collected.console,
+        }
+    }
+
+    /// Runs the request's Tests script, which opens and closes the connection itself.
+    pub async fn run_test(&self) -> Option<String> {
+        let Some((label, source)) = self.plan.tests.first() else {
+            return Some("this request has no Tests script".into());
+        };
+        let socket: Arc<dyn Socket> = Arc::new(SessionSocket {
+            session: self.session.clone(),
+            root: self.plan.setup.root.clone(),
+            request: self.prepared.clone(),
+        });
+        let outcome = self
+            .plan
+            .step(
+                label,
+                source,
+                Skip::Ignored("skip() only works in a pre-request script".into()),
+                request::to_json(&self.prepared),
+                None,
+                Some(socket),
+            )
+            .await;
+        // A script that forgot to close, or failed, doesn't leave the connection open.
+        self.session.disconnect();
+        self.session.closed().await;
+        outcome.error
+    }
+
+    /// Runs the Post scripts once the connection has closed. If it never opened, there's
+    /// nothing to run them for.
+    pub async fn finish(&self) -> RunReport {
+        let mut error = None;
+        if !self.plan.setup.cancel.is_cancelled()
+            && let Some(res) = stream_response(&self.session)
+        {
+            error = self.plan.run_after(&self.prepared, Some(res), false).await;
+        }
+        self.report_so_far(error)
+    }
+}
+
+/// The connection as a response: the handshake, and everything that was received.
+fn stream_response(session: &Session) -> Option<String> {
+    let transcript = session.transcript();
+    let handshake = transcript.handshake?;
+    let messages: Vec<_> = transcript
+        .messages
+        .iter()
+        .map(|m| {
+            serde_json::json!({ "data": m.data, "event": m.label, "id": m.id, "binary": m.binary })
+        })
+        .collect();
+    Some(
+        serde_json::json!({
+            "status": handshake.status,
+            "statusText": handshake.status_text,
+            "headers": handshake.headers,
+            "durationMs": transcript.duration_ms,
+            "size": transcript.bytes,
+            "body": "",
+            "truncated": false,
+            "binary": false,
+            "messages": messages,
+        })
+        .to_string(),
+    )
 }

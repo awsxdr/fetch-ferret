@@ -525,3 +525,20 @@ fn resolve_supports_built_ins() {
     let uuid = Fixture::new().resolve("$uuid").unwrap().unwrap();
     assert_eq!(uuid.len(), 36);
 }
+
+#[test]
+fn text_can_be_expanded_and_says_what_is_missing() {
+    let f = layers("vars:\n  id: 7\n", "");
+    let lookup = |_: &str| None;
+    let context = Context::load(f.dir.path(), None, f.env.as_deref(), &lookup).unwrap();
+    assert_eq!(
+        context
+            .expand_text(&f.values, "{\"order\": {{id}}}")
+            .unwrap(),
+        "{\"order\": 7}"
+    );
+    let e = context
+        .expand_text(&f.values, "{{id}} {{nope}}")
+        .unwrap_err();
+    assert!(e.contains("nope"), "{e}");
+}

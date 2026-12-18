@@ -1,6 +1,18 @@
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
-import { api, type HttpRequest, type HttpResponse, type Project } from "./api";
+import { listen } from "@tauri-apps/api/event";
+import {
+  api,
+  type HttpRequest,
+  type HttpResponse,
+  type Project,
+  type StreamFinished,
+  type StreamUpdate,
+} from "./api";
+import type { Event as StreamEvent } from "./bindings/Event";
+import type { RequestKind } from "./bindings/RequestKind";
+import type { State as StreamState } from "./bindings/State";
 import type { ConsoleLine } from "./bindings/ConsoleLine";
+import type { RunReport } from "./bindings/RunReport";
 import type { TestResult } from "./bindings/TestResult";
 
 export interface Tab {
@@ -25,6 +37,8 @@ export interface Tab {
   tests: TestResult[];
   console: ConsoleLine[];
   sending: string | null;
+  /** What the live connection has done. Only streaming requests use it. */
+  log: StreamLog;
 }
 
 export type Dialog =
@@ -34,22 +48,63 @@ export type Dialog =
   | { kind: "variables" }
   | { kind: "scope"; file: string };
 
+/** The most events kept for a connection. The backend keeps the same number. */
+export const MAX_EVENTS = 10_000;
+
+/** A live connection's log. A class, so that Svelte doesn't wrap thousands of events in proxies. */
+export class StreamLog {
+  events = $state.raw<StreamEvent[]>([]);
+  /** Older events that were dropped to stay within the limit. */
+  dropped = $state(0);
+  state = $state.raw<StreamState>({ kind: "idle" });
+  /** The `seq` of the event being looked at. */
+  selected = $state<number | null>(null);
+
+  add(update: StreamUpdate) {
+    if (update.events.length) {
+      const all = [...this.events, ...update.events];
+      this.events = all.length > MAX_EVENTS ? all.slice(-MAX_EVENTS) : all;
+    }
+    this.dropped = update.dropped;
+    this.state = update.state;
+  }
+
+  clear() {
+    this.events = [];
+    this.dropped = 0;
+    this.selected = null;
+  }
+
+  /** Whether a connection exists, or is being made. */
+  get active() {
+    return ["connecting", "open", "reconnecting"].includes(this.state.kind);
+  }
+}
+
 const copy = (r: HttpRequest): HttpRequest => JSON.parse(JSON.stringify(r));
 
-const blank = (): HttpRequest => ({
+const blank = (kind: RequestKind = "http"): HttpRequest => ({
+  kind,
   method: "GET",
   url: "",
   query: [],
   headers: [],
   auth: null,
   body: null,
-  settings: { timeout: null, followRedirects: null, verifyTls: null },
+  settings: { timeout: null, followRedirects: null, verifyTls: null, autoReconnect: null },
+  messages: [],
   scripts: { pre: "", post: "", tests: "" },
   docs: "",
 });
 
 export function tabName(tab: Tab) {
-  return tab.untitled ?? tab.path.split("/").pop()!.replace(".http.yaml", "");
+  return (
+    tab.untitled ??
+    tab.path
+      .split("/")
+      .pop()!
+      .replace(/\.(http|sse|ws)\.yaml$/, "")
+  );
 }
 
 export function isDirty(tab: Tab) {
@@ -165,6 +220,20 @@ class Store {
     const startup = await api.startupPath();
     const path = startup ?? localStorage.getItem("lastProject");
     if (path) await this.guard(async () => this.show(await api.openProject(path)));
+    await listen<StreamUpdate>("stream-events", (e) => {
+      this.tabs.find((t) => t.id === e.payload.id)?.log.add(e.payload);
+    });
+    await listen<StreamFinished>("stream-finished", (e) => {
+      const tab = this.tabs.find((t) => t.id === e.payload.id);
+      if (tab) this.apply(tab, e.payload.report, true);
+    });
+  }
+
+  /** Shows what a run's scripts did. `more` adds to what's there instead of replacing it. */
+  private apply(tab: Tab, report: RunReport, more = false) {
+    tab.tests = more ? [...tab.tests, ...report.tests] : report.tests;
+    tab.console = more ? [...tab.console, ...report.console] : report.console;
+    if (report.error) tab.sendError = report.error;
   }
 
   choose(kind: "open" | "create") {
@@ -197,13 +266,14 @@ class Store {
           tests: [],
           console: [],
           sending: null,
+          log: new StreamLog(),
         });
       });
     }
     if (this.tabs.some((t) => t.path === path)) this.activePath = path;
   }
 
-  newRequest() {
+  newRequest(kind: RequestKind = "http") {
     const n = ++this.untitledCount;
     const path = `untitled:${n}`;
     this.tabs.push({
@@ -212,8 +282,8 @@ class Store {
       gitConflict: false,
       untitled: n === 1 ? "Untitled" : `Untitled ${n}`,
       source: "",
-      saved: blank(),
-      draft: blank(),
+      saved: blank(kind),
+      draft: blank(kind),
       conflict: null,
       loadError: null,
       response: null,
@@ -221,6 +291,7 @@ class Store {
       tests: [],
       console: [],
       sending: null,
+      log: new StreamLog(),
     });
     this.activePath = path;
   }
@@ -255,6 +326,7 @@ class Store {
 
   private remove(tab: Tab) {
     if (tab.sending) api.cancel(tab.sending);
+    if (tab.draft.kind !== "http") api.streamForget(tab.id);
     const i = this.tabs.findIndex((t) => t.path === tab.path);
     this.tabs.splice(i, 1);
     if (this.activePath === tab.path)
@@ -315,6 +387,55 @@ class Store {
       // Scripts may have set variables.
       this.changed();
     }
+  }
+
+  /** Opens a streaming request's connection. */
+  async connect(tab: Tab) {
+    if (tab.sending || tab.gitConflict || tab.log.active) return;
+    Object.assign(tab, { sendError: null, tests: [], console: [] });
+    try {
+      this.apply(
+        tab,
+        await api.streamConnect(tab.id, tab.untitled ? null : tab.path, copy(tab.draft)),
+      );
+    } catch (e) {
+      tab.sendError = String(e);
+    }
+  }
+
+  async disconnect(tab: Tab) {
+    await api.streamDisconnect(tab.id);
+  }
+
+  /** Runs a streaming request's Tests script, which opens the connection itself. */
+  async runTest(tab: Tab) {
+    if (tab.sending || tab.gitConflict || tab.log.active) return;
+    Object.assign(tab, { sending: tab.id, sendError: null, tests: [], console: [] });
+    try {
+      this.apply(
+        tab,
+        await api.streamTest(tab.id, tab.untitled ? null : tab.path, copy(tab.draft)),
+      );
+    } catch (e) {
+      tab.sendError = String(e);
+    } finally {
+      tab.sending = null;
+      this.changed();
+    }
+  }
+
+  async sendMessage(tab: Tab, text: string) {
+    try {
+      await api.streamSend(tab.id, text);
+      tab.sendError = null;
+    } catch (e) {
+      tab.sendError = String(e);
+    }
+  }
+
+  clearLog(tab: Tab) {
+    tab.log.clear();
+    api.streamClear(tab.id);
   }
 
   private syncing = false;

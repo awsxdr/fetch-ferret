@@ -13,21 +13,38 @@ use fetchferret_core::{
     model::Param,
     model::ScopeConfig,
     project::{self, LoadedRequest, LoadedScope, Project, SaveResult, ScopeChange},
-    runner::{self, RunReport, Setup},
+    runner::{self, RunReport, Setup, StreamRun},
     script::Cancel,
+    stream::{Batch, Session},
     vars::{Context, InheritedHeader, VariableInfo},
     yaml,
 };
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
+
+/// A request tab's live connection. Tabs are identified by the id the UI gives them.
+struct StreamEntry {
+    session: Arc<Session>,
+    cancel: Arc<Cancel>,
+}
 
 #[derive(Default)]
 struct AppState {
     open: Mutex<Option<(PathBuf, RecommendedWatcher)>>,
     in_flight: Mutex<HashMap<String, Arc<Cancel>>>,
+    streams: Mutex<HashMap<String, StreamEntry>>,
 }
 
 impl AppState {
+    /// Closes every connection, such as when another project is opened.
+    fn close_streams(&self) {
+        for (_, entry) in self.streams.lock().unwrap().drain() {
+            entry.cancel.cancel();
+            entry.session.disconnect();
+        }
+    }
+
     fn root(&self) -> Result<PathBuf, String> {
         let open = self.open.lock().unwrap();
         open.as_ref()
@@ -62,6 +79,7 @@ fn startup_path() -> Option<String> {
 fn open_project(app: AppHandle, state: State<AppState>, path: String) -> Result<Project, String> {
     let root = PathBuf::from(path);
     let project = project::open(&root)?;
+    state.close_streams();
     watch(&app, &state, root)?;
     Ok(project)
 }
@@ -75,6 +93,7 @@ fn create_project(app: AppHandle, state: State<AppState>, path: String) -> Resul
         .to_string_lossy()
         .into_owned();
     let project = project::create(&root, &name)?;
+    state.close_streams();
     watch(&app, &state, root)?;
     Ok(project)
 }
@@ -257,6 +276,198 @@ fn cancel_request(state: State<AppState>, id: String) {
     if let Some(cancel) = state.in_flight.lock().unwrap().remove(&id) {
         cancel.cancel();
     }
+    if let Some(entry) = state.streams.lock().unwrap().get(&id) {
+        entry.cancel.cancel();
+        entry.session.disconnect();
+    }
+}
+
+/// New events and state for one tab's live connection.
+#[derive(Serialize, Clone)]
+struct StreamUpdate {
+    id: String,
+    #[serde(flatten)]
+    batch: Batch,
+}
+
+/// Passes a session's events on to the UI until the connection is closed for good.
+fn forward(app: AppHandle, id: String, session: Arc<Session>) {
+    tauri::async_runtime::spawn(async move {
+        while let Some(batch) = session.next_batch().await {
+            let update = StreamUpdate {
+                id: id.clone(),
+                batch,
+            };
+            if app.emit("stream-events", update).is_err() {
+                return;
+            }
+        }
+    });
+}
+
+#[derive(Serialize, Clone)]
+struct StreamFinished {
+    id: String,
+    report: RunReport,
+}
+
+/// Runs the Post scripts when the connection closes, and tells the UI how they went.
+fn finish_when_closed(app: AppHandle, id: String, run: Arc<StreamRun>) {
+    tauri::async_runtime::spawn(async move {
+        run.session().closed().await;
+        let report = run.finish().await;
+        let _ = app.emit("stream-finished", StreamFinished { id, report });
+    });
+}
+
+/// The tab's session, which a new connection reuses so the log carries on.
+fn session_for(
+    state: &AppState,
+    id: &str,
+    request: &HttpRequest,
+    cancel: &Arc<Cancel>,
+) -> Arc<Session> {
+    let mut streams = state.streams.lock().unwrap();
+    let session = match streams.get(id) {
+        Some(entry) if entry.session.kind() == request.kind => entry.session.clone(),
+        _ => Arc::new(Session::new(
+            request.kind,
+            tauri::async_runtime::handle().inner().clone(),
+        )),
+    };
+    streams.insert(
+        id.to_string(),
+        StreamEntry {
+            session: session.clone(),
+            cancel: cancel.clone(),
+        },
+    );
+    session
+}
+
+fn stream_setup(
+    state: &AppState,
+    store: &variables::Store,
+) -> Result<(Arc<Setup>, Arc<Cancel>), String> {
+    let root = state.root()?;
+    let environment = store.environment(&root);
+    let cancel = Arc::new(Cancel::default());
+    let setup = Setup::new(
+        root.clone(),
+        environment.clone(),
+        variables::system(),
+        store.session(&root, environment.as_deref()),
+        cancel.clone(),
+    );
+    Ok((setup, cancel))
+}
+
+/// Runs the Pre scripts and opens the connection. What the scripts have written so far comes
+/// back now; what the Post scripts write comes later, as a `stream-finished` event.
+#[tauri::command]
+async fn stream_connect(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    store: State<'_, variables::Store>,
+    id: String,
+    path: Option<String>,
+    request: HttpRequest,
+) -> Result<RunReport, String> {
+    let (setup, cancel) = stream_setup(&state, &store)?;
+    if let Some(entry) = state.streams.lock().unwrap().get(&id)
+        && !entry.session.is_closed()
+        && !matches!(entry.session.state(), fetchferret_core::stream::State::Idle)
+    {
+        return Err("already connected".into());
+    }
+    let session = session_for(&state, &id, &request, &cancel);
+    let run = match runner::start_stream(setup, session.clone(), path, request).await {
+        Ok(run) => Arc::new(run),
+        Err(report) => return Ok(*report),
+    };
+    forward(app.clone(), id.clone(), session);
+    match run.connect().await {
+        Ok(_) => {
+            finish_when_closed(app, id, run.clone());
+            Ok(run.report_so_far(None))
+        }
+        Err(e) => Ok(run.report_so_far(Some(e))),
+    }
+}
+
+/// Runs the Tests script of a streaming request, which opens and closes the connection itself.
+#[tauri::command]
+async fn stream_test(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    store: State<'_, variables::Store>,
+    id: String,
+    path: Option<String>,
+    request: HttpRequest,
+) -> Result<RunReport, String> {
+    let (setup, cancel) = stream_setup(&state, &store)?;
+    if let Some(entry) = state.streams.lock().unwrap().get(&id)
+        && matches!(
+            entry.session.state(),
+            fetchferret_core::stream::State::Connecting
+                | fetchferret_core::stream::State::Open
+                | fetchferret_core::stream::State::Reconnecting { .. }
+        )
+    {
+        return Err("disconnect before running the test".into());
+    }
+    let session = session_for(&state, &id, &request, &cancel);
+    let run = match runner::start_stream(setup, session.clone(), path, request).await {
+        Ok(run) => run,
+        Err(report) => return Ok(*report),
+    };
+    forward(app, id, session);
+    let error = run.run_test().await;
+    let mut report = run.finish().await;
+    report.error = error.or(report.error);
+    Ok(report)
+}
+
+#[tauri::command]
+fn stream_send(
+    state: State<AppState>,
+    store: State<variables::Store>,
+    id: String,
+    text: String,
+) -> Result<(), String> {
+    let root = state.root()?;
+    let session = state
+        .streams
+        .lock()
+        .unwrap()
+        .get(&id)
+        .map(|e| e.session.clone())
+        .ok_or("not connected")?;
+    session.send(store.expand(&root, &text)?)
+}
+
+/// Closes the connection. The Post scripts still run.
+#[tauri::command]
+fn stream_disconnect(state: State<AppState>, id: String) {
+    if let Some(entry) = state.streams.lock().unwrap().get(&id) {
+        entry.session.disconnect();
+    }
+}
+
+#[tauri::command]
+fn stream_clear(state: State<AppState>, id: String) {
+    if let Some(entry) = state.streams.lock().unwrap().get(&id) {
+        entry.session.clear_log();
+    }
+}
+
+/// Forgets a tab's connection, such as when the tab is closed.
+#[tauri::command]
+fn stream_forget(state: State<AppState>, id: String) {
+    if let Some(entry) = state.streams.lock().unwrap().remove(&id) {
+        entry.cancel.cancel();
+        entry.session.disconnect();
+    }
 }
 
 /// Forgets a value that a script set.
@@ -296,6 +507,12 @@ pub fn run() {
             create_request,
             send_request,
             cancel_request,
+            stream_connect,
+            stream_test,
+            stream_send,
+            stream_disconnect,
+            stream_clear,
+            stream_forget,
             rename_request,
             delete_request,
             load_scope,

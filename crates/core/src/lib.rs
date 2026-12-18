@@ -7,5 +7,6 @@ pub mod model;
 pub mod project;
 pub mod runner;
 pub mod script;
+pub mod stream;
 pub mod vars;
 pub mod yaml;

@@ -41,7 +41,7 @@ fn enabled(params: &[Param]) -> impl Iterator<Item = &Param> {
     params.iter().filter(|p| !p.disabled)
 }
 
-fn parse_duration(s: &str) -> Result<Duration, String> {
+pub(crate) fn parse_duration(s: &str) -> Result<Duration, String> {
     let split = s.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(s.len());
     let (number, unit) = s.split_at(split);
     let scale = match unit {
@@ -59,7 +59,7 @@ fn parse_duration(s: &str) -> Result<Duration, String> {
         .ok_or_else(|| format!("`{s}` isn't a valid timeout. Try 500ms, 10s or 2m"))
 }
 
-fn describe(e: reqwest::Error) -> String {
+pub(crate) fn describe(e: reqwest::Error) -> String {
     if e.is_timeout() {
         return "the request timed out".into();
     }
@@ -223,24 +223,9 @@ fn redirect_policy(req: &HttpRequest) -> redirect::Policy {
     })
 }
 
-pub async fn send(root: &Path, req: &HttpRequest) -> Result<HttpResponse, String> {
-    let method = Method::from_bytes(req.method.as_bytes())
-        .map_err(|_| format!("`{}` isn't a valid HTTP method", req.method))?;
-    let timeout = req
-        .settings
-        .timeout
-        .as_deref()
-        .map(parse_duration)
-        .transpose()?
-        .unwrap_or(Duration::from_secs(30));
-    let client = reqwest::Client::builder()
-        .user_agent(concat!("FetchFerret/", env!("CARGO_PKG_VERSION")))
-        .timeout(timeout)
-        .redirect(redirect_policy(req))
-        .tls_danger_accept_invalid_certs(!req.settings.verify_tls.unwrap_or(true))
-        .build()
-        .map_err(describe)?;
-
+/// The URL and headers a request goes out with: query parameters added, auth applied. Used by
+/// every kind of request, so that they can't disagree about what a request means.
+pub(crate) fn target(req: &HttpRequest) -> Result<(reqwest::Url, HeaderMap), String> {
     let mut url = reqwest::Url::parse(&req.url)
         .map_err(|e| format!("`{}` isn't a valid URL: {e}", req.url))?;
     if enabled(&req.query).next().is_some() {
@@ -264,6 +249,41 @@ pub async fn send(root: &Path, req: &HttpRequest) -> Result<HttpResponse, String
     if let Some(auth) = &req.auth {
         apply_auth(auth, &mut url, &mut headers)?;
     }
+    Ok((url, headers))
+}
+
+pub(crate) fn timeout(req: &HttpRequest) -> Result<Duration, String> {
+    Ok(req
+        .settings
+        .timeout
+        .as_deref()
+        .map(parse_duration)
+        .transpose()?
+        .unwrap_or(Duration::from_secs(30)))
+}
+
+/// Builds the client and the finished, signed request. With `streaming`, the timeout covers
+/// connecting and waiting for the response to start, but not how long the body goes on for.
+pub(crate) async fn build(
+    root: &Path,
+    req: &HttpRequest,
+    streaming: bool,
+) -> Result<(reqwest::Client, reqwest::Request), String> {
+    let method = Method::from_bytes(req.method.as_bytes())
+        .map_err(|_| format!("`{}` isn't a valid HTTP method", req.method))?;
+    let timeout = timeout(req)?;
+    let mut client = reqwest::Client::builder()
+        .user_agent(concat!("FetchFerret/", env!("CARGO_PKG_VERSION")))
+        .redirect(redirect_policy(req))
+        .tls_danger_accept_invalid_certs(!req.settings.verify_tls.unwrap_or(true));
+    client = if streaming {
+        client.connect_timeout(timeout)
+    } else {
+        client.timeout(timeout)
+    };
+    let client = client.build().map_err(describe)?;
+
+    let (url, mut headers) = target(req)?;
 
     let mut builder = client.request(method, url);
     if let Some(Body {
@@ -330,6 +350,11 @@ pub async fn send(root: &Path, req: &HttpRequest) -> Result<HttpResponse, String
     if let Some(auth) = req.auth.as_ref().filter(|a| a.kind == "awsv4") {
         sign_aws(auth, &mut request, SystemTime::now())?;
     }
+    Ok((client, request))
+}
+
+pub async fn send(root: &Path, req: &HttpRequest) -> Result<HttpResponse, String> {
+    let (client, request) = build(root, req, false).await?;
     let started = Instant::now();
     let mut response = client.execute(request).await.map_err(describe)?;
     let status = response.status();

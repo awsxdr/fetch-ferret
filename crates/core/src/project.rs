@@ -10,7 +10,7 @@ use serde::Serialize;
 use ts_rs::TS;
 
 use crate::{
-    model::{Document, HttpRequest, ScopeConfig},
+    model::{Document, HttpRequest, RequestKind, ScopeConfig},
     vars::valid_environment_name,
     yaml,
 };
@@ -173,7 +173,7 @@ fn scan(dir: &Path, prefix: &str) -> Result<Vec<TreeNode>, String> {
             let Some((name, kind)) = found else { continue };
             let text = fs::read_to_string(entry.path()).unwrap_or_default();
             let conflicted = yaml::has_conflict_markers(&text);
-            let method = (kind == NodeKind::Http && !conflicted)
+            let method = (kind != NodeKind::Ws && !conflicted)
                 .then(|| yaml::read_request(&text).ok())
                 .flatten()
                 .map(|r| r.method);
@@ -213,7 +213,7 @@ fn resolve(root: &Path, path: &str) -> Result<PathBuf, String> {
     if path.contains('\\')
         || path.contains(':')
         || !rel.components().all(|c| matches!(c, Component::Normal(_)))
-        || !path.ends_with(".http.yaml")
+        || RequestKind::of_path(path).is_none()
     {
         return Err(format!("`{path}` isn't a valid request path"));
     }
@@ -224,10 +224,14 @@ pub fn load(root: &Path, path: &str) -> Result<LoadedRequest, String> {
     let file = resolve(root, path)?;
     let source = fs::read_to_string(&file).map_err(io(&file))?;
     let conflicted = yaml::has_conflict_markers(&source);
+    let kind = RequestKind::of_path(path).unwrap_or_default();
     let request = if conflicted {
-        HttpRequest::default()
+        HttpRequest {
+            kind,
+            ..HttpRequest::default()
+        }
     } else {
-        yaml::read_request(&source).map_err(|e| format!("{path}: {e}"))?
+        yaml::read_request_as(&source, kind).map_err(|e| format!("{path}: {e}"))?
     };
     Ok(LoadedRequest {
         request,
@@ -438,12 +442,14 @@ fn check_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Renames or moves an HTTP request, never replacing another. Returns the new path.
+/// Renames or moves a request, never replacing another. Returns the new path.
 pub fn rename_request(root: &Path, path: &str, new_name: &str) -> Result<String, String> {
     let new_name = new_name.trim();
     check_name(new_name)?;
     let from = resolve(root, path)?;
-    let new_path = format!("{new_name}.http.yaml");
+    // It stays the kind it was.
+    let suffix = RequestKind::of_path(path).unwrap_or_default().suffix();
+    let new_path = format!("{new_name}{suffix}");
     let to = resolve(root, &new_path)?;
     if new_path == path {
         return Ok(new_path);
@@ -464,7 +470,7 @@ pub fn rename_request(root: &Path, path: &str, new_name: &str) -> Result<String,
 pub fn create_request(root: &Path, name: &str, request: &HttpRequest) -> Result<String, String> {
     let name = name.trim();
     check_name(name)?;
-    let path = format!("{name}.http.yaml");
+    let path = format!("{name}{}", request.kind.suffix());
     let file = resolve(root, &path)?;
     let text = yaml::new_request(request)?;
     let dir = file.parent().expect("request files have a parent");
@@ -737,6 +743,74 @@ mod tests {
             create_request(&root, "a", &blank())
                 .unwrap_err()
                 .contains("already exists")
+        );
+    }
+    #[test]
+    fn requests_keep_their_kind_through_create_load_save_and_rename() {
+        let (_d, root) = project();
+        for (kind, suffix) in [
+            (RequestKind::Http, ".http.yaml"),
+            (RequestKind::Sse, ".sse.yaml"),
+            (RequestKind::Ws, ".ws.yaml"),
+        ] {
+            let request = HttpRequest {
+                kind,
+                method: "GET".into(),
+                url: "http://x".into(),
+                ..Default::default()
+            };
+            let path = create_request(&root, "a/live", &request).unwrap();
+            assert_eq!(path, format!("a/live{suffix}"));
+            let loaded = load(&root, &path).unwrap();
+            assert_eq!(loaded.request.kind, kind);
+
+            let edited = HttpRequest {
+                url: "http://y".into(),
+                ..loaded.request
+            };
+            assert!(matches!(
+                save(&root, &path, Some(&loaded.source), &edited).unwrap(),
+                SaveResult::Saved { .. }
+            ));
+            let renamed = rename_request(&root, &path, "b/moved").unwrap();
+            assert_eq!(renamed, format!("b/moved{suffix}"));
+            let again = load(&root, &renamed).unwrap().request;
+            assert_eq!((again.kind, again.url.as_str()), (kind, "http://y"));
+        }
+    }
+
+    #[test]
+    fn requests_of_different_kinds_can_share_a_name() {
+        let (_d, root) = project();
+        let make = |kind| HttpRequest {
+            kind,
+            method: "GET".into(),
+            ..Default::default()
+        };
+        create_request(&root, "events", &make(RequestKind::Http)).unwrap();
+        create_request(&root, "events", &make(RequestKind::Sse)).unwrap();
+        assert!(create_request(&root, "events", &make(RequestKind::Sse)).is_err());
+    }
+
+    #[test]
+    fn the_tree_lists_every_kind_and_only_http_like_ones_have_a_method() {
+        let (_d, root) = project();
+        let requests = root.join("requests");
+        fs::write(requests.join("a.http.yaml"), "method: POST\nurl: x\n").unwrap();
+        fs::write(requests.join("b.sse.yaml"), "method: POST\nurl: x\n").unwrap();
+        fs::write(requests.join("c.ws.yaml"), "url: ws://x\n").unwrap();
+        let tree = open(&root).unwrap().tree;
+        let found: Vec<_> = tree
+            .iter()
+            .map(|n| (n.name.as_str(), n.kind, n.method.as_deref()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("a", NodeKind::Http, Some("POST")),
+                ("b", NodeKind::Sse, Some("POST")),
+                ("c", NodeKind::Ws, None),
+            ]
         );
     }
 }

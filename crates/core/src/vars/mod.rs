@@ -381,6 +381,17 @@ impl Context {
             .collect()
     }
 
+    /// Substitutes variables in some text, such as a message to send.
+    pub fn expand_text(&self, values: &Values, text: &str) -> Result<String, String> {
+        let mut missing = vec![];
+        let out = self.expand(text, values, &mut vec![], &mut missing)?;
+        if missing.is_empty() {
+            Ok(out)
+        } else {
+            Err(format!("unresolved variables: {}", missing.join(", ")))
+        }
+    }
+
     /// The project's and folders' scripts, outermost first. Each has a name for error messages,
     /// such as `project` or `orders folder`.
     pub fn scope_scripts(&self) -> Vec<(String, &ScopeScripts)> {

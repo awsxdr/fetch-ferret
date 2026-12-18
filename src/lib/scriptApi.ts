@@ -13,6 +13,8 @@ interface Entry {
   info: string;
   /** Not offered in these scripts. */
   not?: ScriptKind[];
+  /** Only offered when testing a streaming request. */
+  streaming?: boolean;
   members?: Entry[];
 }
 
@@ -84,6 +86,27 @@ const api: Entry[] = [
       p("size", "number", "The size of the body, in bytes."),
       m("text", "()", "The body as text."),
       m("json", "()", "The body parsed as JSON."),
+      {
+        ...p("messages", "array", "Streaming requests: every message the server sent."),
+        streaming: true,
+      },
+    ],
+  },
+  {
+    name: "socket",
+    kind: "namespace",
+    info: "The connection of a streaming request, for its Tests script.",
+    not: ["pre", "post"],
+    streaming: true,
+    members: [
+      m("connect", "()", "Opens the connection. Resolves with the handshake response."),
+      m("send", "(data)", "Sends a message. Objects are sent as JSON. WebSockets only."),
+      m(
+        "expect",
+        "(predicate, { timeout }?)",
+        'Waits for a message the predicate accepts, and returns it. Fails after the timeout, 5s by default, such as { timeout: "2s" }.',
+      ),
+      m("close", "()", "Closes the connection."),
     ],
   },
   {
@@ -167,8 +190,8 @@ const option = ({ name, kind, detail, info }: Entry): Option => ({
 });
 
 /** What to offer after `before`, the script text up to the cursor. */
-export function suggest(before: string, kind: ScriptKind): Suggestions | null {
-  const available = (e: Entry) => !e.not?.includes(kind);
+export function suggest(before: string, kind: ScriptKind, streaming = false): Suggestions | null {
+  const available = (e: Entry) => !e.not?.includes(kind) && (!e.streaming || streaming);
 
   // `expect(...).` and `expect(...).not.`
   const afterExpect = /\bexpect\(.*\)\.(not\.)?(\w*)$/.exec(before);
@@ -183,7 +206,8 @@ export function suggest(before: string, kind: ScriptKind): Suggestions | null {
   if (member) {
     const owner = api.find((e) => e.name === member[1] && available(e));
     if (!owner?.members) return null;
-    return { replace: member[2].length, options: owner.members.map(option) };
+    const members = owner.members.filter(available);
+    return { replace: member[2].length, options: members.map(option) };
   }
 
   // Not the middle of a property access or a number.

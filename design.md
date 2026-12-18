@@ -124,14 +124,16 @@ docs: |
   Creates an order for the current test customer.
 ```
 
-SSE:
+SSE takes everything an HTTP request does: method, query, headers, auth, body, settings and scripts. Many streaming APIs, such as LLM completions, are POSTs with a JSON body. Only the response differs. The app asks for `Accept: text/event-stream` unless the request sets its own.
 
 ```yaml
 method: GET
 url: "{{baseUrl}}/orders/{{orderId}}/events"
-headers:
-  Accept: text/event-stream
+settings:
+  autoReconnect: true       # default false
 ```
+
+The `messages` and `autoReconnect` keys belong to streaming requests. A WebSocket file has no `method` or `body`. `autoReconnect` is for both SSE and WebSockets, and isn't written to an `.http.yaml` file.
 
 WebSocket:
 
@@ -409,11 +411,29 @@ scripts:
     await socket.close();
 ```
 
-- `expect` waits for a matching message and fails after a timeout. Messages that arrive between steps are buffered, so a fast reply isn't missed.
-- SSE uses the same API without `send`.
+- `socket` only exists in the Tests script of a streaming request.
+- `await socket.connect()` opens the connection and resolves with the handshake response (`status`, `headers`). A script that doesn't close the connection doesn't leave it open.
+- `socket.send(data)` sends text, or an object as JSON. SSE connections can't send, and say so.
+- `socket.expect(predicate, { timeout })` waits for a message the predicate accepts and returns it. The predicate gets the message, parsed as JSON if it is JSON and as text if not, and an info object: `{ event, id, binary, raw }`. `timeout` is a number of milliseconds or a string such as `"2s"`, `"500ms"` or `"1m"`, and defaults to 5 seconds. A timeout says what did arrive instead, such as `no message matched within 2s. 3 other messages arrived. The last was {...}`. A connection that closes first says so.
+- Messages that arrive between steps are buffered, so a fast reply isn't missed. `expect` takes the next message that hasn't been looked at, so messages it skips are gone, and those after a match are kept for the next `expect`.
 - Manual use needs no script. **Connect** opens a live event log; **Run test** executes the script.
-- Pre runs before the connection is opened and Post runs after it closes, in both modes.
-- Script time limits don't count time spent waiting on the network. `expect` and `run` have their own timeouts.
+- Pre runs before the connection is opened, and Post runs after it closes, in both modes. In a Post script `res` is the handshake response, with `res.messages`: everything the server sent, each with `data` (parsed as JSON if it is JSON), `event`, `id` and `binary`. Post doesn't run if the connection never opened, or if the run was cancelled.
+- Script time limits don't count time spent waiting on the network. `expect` and `run` have their own timeouts. `run()` is available in a streaming Tests script, and calls HTTP requests.
+
+**Connections**
+
+- A connection stays open until you disconnect, the server closes it or it fails. There's no idle timeout. The request's `timeout` covers connecting only.
+- Nothing reconnects behind your back unless the request's `autoReconnect` setting is on (Settings tab). A closed connection shows what happened, and **Reconnect** reopens it. With the setting on, a dropped connection reconnects after the server's `retry` interval for SSE (3 seconds if it gave none) or a doubling delay from 1 second up to 30 seconds for WebSockets, which starts over after a connection that lasted 10 seconds. SSE sends `Last-Event-ID`. A 4xx reply other than 408 or 429, or a request that can't be sent at all, stops it, because retrying won't help. Closing the connection stops it, including while it waits.
+- The Pre scripts don't run again on a reconnect, and neither do the Post scripts until the connection is finally closed.
+- WebSocket pings are answered automatically. Binary frames are shown as a hex preview with their size. Text and JSON messages can be sent. `{{variables}}` in a saved message are filled in when it's sent.
+- AWS signature auth isn't supported for WebSockets, and says so rather than being ignored. TLS verification can be turned off per request, as for HTTP. `wss://` uses the same TLS stack and root certificates as HTTP, but hasn't been tested against a real TLS server yet, and neither has turning verification off for it.
+- Closing a tab, or opening another project, closes its connections.
+
+**The event log**
+
+- Everything lives in memory only. The last 10,000 events are kept; older ones are dropped and the log says how many. A message over 1 MB is shown cut off, with its real size, though scripts get all of it.
+- Events reach the UI in batches of about 30 ms, so a busy stream doesn't flood it. The list only draws the rows in view.
+- Each event has a time, a direction, a label (an SSE event name, or `text` or `binary`), and its data. Select one to see it in full, pretty-printed if it's JSON. The open event shows the response headers. The log can be filtered by direction and searched, and cleared.
 
 ### 6.4 Calling other requests
 
@@ -554,7 +574,8 @@ Three panes, with a command palette for everything.
 - `Ctrl/Cmd+Enter` to send
 - `Ctrl/Cmd+S` to save, with a clear unsaved indicator
 - Response pane can sit below or to the right
-- WebSocket and SSE responses show a filterable, timestamped event log
+- WebSocket and SSE responses show a filterable, timestamped event log. A WebSocket has a box under the log to send messages, with its saved messages to pick from.
+- **+ New request** opens a menu: HTTP request, Server-sent events or WebSocket
 - Light and dark themes, following the OS by default
 
 ## 9. Postman import
@@ -575,7 +596,7 @@ Milestone 0 is repository and tooling setup. Each milestone after it ends with s
 2. **HTTP client.** Open a folder, edit and send requests, save to disk, file watching. *Done.*
 3. **Variables.** Environments, secrets, `.env` files, inheritance, auth types except OAuth 2. Also renaming and deleting requests, and flagging merge conflicts. *Done.*
 4. **Scripting.** Pre, Post and Tests scripts, `run`, `skip`, console. *Done.*
-5. **Streaming.** SSE and WebSockets, including the event log and `socket` test API.
+5. **Streaming.** SSE and WebSockets, including the event log and `socket` test API. *Done.*
 6. **Daily driver.** History, cookies, proxy and certs, OAuth 2, curl in/out, Postman import. **This completes v1.**
 7. **v2**, in an order to be decided after using v1 for a while.
 
@@ -621,6 +642,10 @@ All made 2026-12-17.
 - **Request history is memory-only**, including responses. It is gone when the app closes.
 - **Cookies are memory-only.**
 - **Streaming tests are a single sequential script.**
+- **An SSE request takes everything an HTTP request does**, including a body, so that POST-based streaming APIs work.
+- **Connections don't reconnect unless a request's `autoReconnect` setting is on.** Otherwise a closed connection shows what happened and offers Reconnect.
+- **The event log keeps the last 10,000 events**, in memory only.
+- **New requests are created from a menu** that asks for the type.
 - **Requests have Pre, Post and Tests scripts.** Tests are about that request's own response. `run()` and `skip()` are available for calling and skipping requests.
 - **Stage-based tests are end-to-end tests in their own files, and are v2.** They will be the primary, visual mechanism for chaining requests.
 - **The name is FetchFerret.**

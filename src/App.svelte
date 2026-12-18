@@ -10,6 +10,7 @@
   import { isDirty, store, tabName } from "./lib/store.svelte";
 
   let name = $state("");
+  let newMenu = $state(false);
   // Start each naming dialog with an empty box.
   const namingId = $derived(store.naming?.tab.id);
   $effect(() => {
@@ -23,6 +24,10 @@
 
   function keydown(event: KeyboardEvent) {
     const tab = store.active;
+    if (event.key === "Escape" && newMenu) {
+      newMenu = false;
+      return;
+    }
     if (event.key === "Escape" && store.naming) return store.cancelName();
     // The variables dialog handles Escape itself, as it may have unsaved changes.
     if (event.key === "Escape" && store.dialog && store.dialog.kind !== "variables")
@@ -32,7 +37,8 @@
     if (event.key === "Enter") {
       event.preventDefault();
       event.stopPropagation();
-      store.send(tab);
+      if (tab.draft.kind === "http") store.send(tab);
+      else store.connect(tab);
     } else if (event.key.toLowerCase() === "s") {
       event.preventDefault();
       if ((isDirty(tab) || tab.untitled) && !tab.conflict) store.save(tab);
@@ -62,7 +68,7 @@
   });
 </script>
 
-<svelte:window onkeydowncapture={keydown} />
+<svelte:window onkeydowncapture={keydown} onclick={() => (newMenu = false)} />
 
 {#if !store.project}
   <div class="welcome">
@@ -135,7 +141,33 @@
         <p class="warning">{warning}</p>
       {/each}
       <div class="tree"><Tree nodes={store.project.tree} /></div>
-      <button class="new" onclick={() => store.newRequest()}>+ New request</button>
+      <div class="new">
+        <button
+          aria-haspopup="menu"
+          aria-expanded={newMenu}
+          onclick={(e) => {
+            e.stopPropagation();
+            newMenu = !newMenu;
+          }}
+        >
+          + New request
+        </button>
+        {#if newMenu}
+          <div class="menu" role="menu">
+            {#each [["http", "HTTP request"], ["sse", "Server-sent events"], ["ws", "WebSocket"]] as const as [kind, label] (kind)}
+              <button
+                role="menuitem"
+                onclick={() => {
+                  newMenu = false;
+                  store.newRequest(kind);
+                }}
+              >
+                {label}
+              </button>
+            {/each}
+          </div>
+        {/if}
+      </div>
     </aside>
     <main>
       <div class="tabs">
@@ -316,6 +348,34 @@
   }
   .new {
     margin: 8px;
+    position: relative;
+  }
+  .new > button {
+    width: 100%;
+  }
+  .menu {
+    position: absolute;
+    bottom: 100%;
+    left: 0;
+    right: 0;
+    margin-bottom: 4px;
+    display: flex;
+    flex-direction: column;
+    background: Canvas;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 4px;
+    z-index: 5;
+    box-shadow: 0 4px 14px rgb(0 0 0 / 0.18);
+  }
+  .menu button {
+    border: 0;
+    background: none;
+    text-align: left;
+    padding: 6px 8px;
+  }
+  .menu button:hover {
+    background: var(--hover);
   }
   form label {
     display: grid;

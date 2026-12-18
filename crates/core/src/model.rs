@@ -1,14 +1,51 @@
-//! The editable contents of an `.http.yaml` request file.
+//! The editable contents of a request file: `.http.yaml`, `.sse.yaml` or `.ws.yaml`.
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::yaml::Value;
 
+/// Which kind of request a file holds. It's decided by the file's extension, so it isn't
+/// written inside the file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../src/lib/bindings/")]
+#[serde(rename_all = "lowercase")]
+pub enum RequestKind {
+    #[default]
+    Http,
+    /// Server-sent events. Takes everything an HTTP request does.
+    Sse,
+    /// A WebSocket. Has no method or body, but has saved messages.
+    Ws,
+}
+
+impl RequestKind {
+    /// The end of the file name, such as `.http.yaml`.
+    pub fn suffix(self) -> &'static str {
+        match self {
+            Self::Http => ".http.yaml",
+            Self::Sse => ".sse.yaml",
+            Self::Ws => ".ws.yaml",
+        }
+    }
+
+    pub fn of_path(path: &str) -> Option<Self> {
+        [Self::Http, Self::Sse, Self::Ws]
+            .into_iter()
+            .find(|k| path.ends_with(k.suffix()))
+    }
+
+    pub fn streams(self) -> bool {
+        self != Self::Http
+    }
+}
+
+/// What every kind of request has. The name is from when there was only HTTP.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../src/lib/bindings/")]
 #[serde(rename_all = "camelCase")]
 pub struct HttpRequest {
+    pub kind: RequestKind,
     pub method: String,
     pub url: String,
     pub query: Vec<Param>,
@@ -17,8 +54,27 @@ pub struct HttpRequest {
     pub auth: Option<Auth>,
     pub body: Option<Body>,
     pub settings: Settings,
+    /// WebSocket only: messages saved to send by hand.
+    pub messages: Vec<Message>,
     pub scripts: Scripts,
     pub docs: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../src/lib/bindings/")]
+#[serde(rename_all = "lowercase")]
+pub enum MessageType {
+    Text,
+    Json,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../src/lib/bindings/")]
+#[serde(rename_all = "camelCase")]
+pub struct Message {
+    pub name: String,
+    pub kind: MessageType,
+    pub content: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
@@ -62,6 +118,8 @@ pub struct Settings {
     pub timeout: Option<String>,
     pub follow_redirects: Option<bool>,
     pub verify_tls: Option<bool>,
+    /// Streaming requests: reconnect by themselves when the connection drops.
+    pub auto_reconnect: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
@@ -159,6 +217,50 @@ fn params(v: Option<&Value>, what: &str) -> Result<Vec<Param>, String> {
 }
 
 /// Map form where it can represent the params, list form otherwise.
+fn messages(v: Option<&Value>) -> Result<Vec<Message>, String> {
+    match v {
+        None => Ok(vec![]),
+        Some(Value::Seq(items)) => items
+            .iter()
+            .map(|item| {
+                let kind = match text(item.get("type"), "messages.type")?.as_str() {
+                    "" | "text" => MessageType::Text,
+                    "json" => MessageType::Json,
+                    other => return Err(format!("unknown message type `{other}`")),
+                };
+                Ok(Message {
+                    name: text(item.get("name"), "messages.name")?,
+                    kind,
+                    content: text(item.get("content"), "messages.content")?,
+                })
+            })
+            .collect(),
+        Some(v @ Value::Scalar { .. }) if text(Some(v), "messages")?.is_empty() => Ok(vec![]),
+        Some(_) => Err("`messages` should be a list".into()),
+    }
+}
+
+fn messages_value(messages: &[Message]) -> Value {
+    Value::Seq(
+        messages
+            .iter()
+            .map(|m| {
+                Value::Map(vec![
+                    ("name".to_string(), Value::str(&m.name)),
+                    (
+                        "type".to_string(),
+                        Value::str(match m.kind {
+                            MessageType::Text => "text",
+                            MessageType::Json => "json",
+                        }),
+                    ),
+                    ("content".to_string(), Value::str(&m.content)),
+                ])
+            })
+            .collect(),
+    )
+}
+
 fn params_value(params: &[Param]) -> Value {
     let simple = params
         .iter()
@@ -280,12 +382,23 @@ pub struct ScopeConfig {
 /// A type that is stored as (part of) a YAML file.
 pub trait Document: PartialEq + Sized {
     fn from_value(v: &Value) -> Result<Self, String>;
+    /// Reads `v` in the same way that `like` was read. For documents that vary by something
+    /// the text doesn't say, such as the kind of request, which comes from the file name.
+    fn from_value_like(v: &Value, _like: &Self) -> Result<Self, String> {
+        Self::from_value(v)
+    }
     fn to_value(&self) -> Value;
 }
 
 impl Document for HttpRequest {
     fn from_value(v: &Value) -> Result<Self, String> {
         HttpRequest::from_value(v)
+    }
+    fn from_value_like(v: &Value, like: &Self) -> Result<Self, String> {
+        Ok(Self {
+            kind: like.kind,
+            ..HttpRequest::from_value(v)?
+        })
     }
     fn to_value(&self) -> Value {
         HttpRequest::to_value(self)
@@ -410,6 +523,7 @@ impl HttpRequest {
         let sc = v.get("scripts");
         let script = |k: &str| text(sc.and_then(|s| s.get(k)), k);
         Ok(Self {
+            kind: RequestKind::Http,
             method: match text(v.get("method"), "method")? {
                 m if m.is_empty() => "GET".into(),
                 m => m,
@@ -425,7 +539,9 @@ impl HttpRequest {
                     .transpose()?,
                 follow_redirects: boolean(get("followRedirects"), "followRedirects")?,
                 verify_tls: boolean(get("verifyTls"), "verifyTls")?,
+                auto_reconnect: boolean(get("autoReconnect"), "autoReconnect")?,
             },
+            messages: messages(v.get("messages"))?,
             scripts: Scripts {
                 pre: script("pre")?,
                 post: script("post")?,
@@ -437,10 +553,12 @@ impl HttpRequest {
 
     /// Canonical form: fixed key order, empty sections omitted.
     pub fn to_value(&self) -> Value {
-        let mut root: Vec<(String, Value)> = vec![
-            ("method".into(), Value::str(&self.method)),
-            ("url".into(), Value::str(&self.url)),
-        ];
+        let ws = self.kind == RequestKind::Ws;
+        let mut root: Vec<(String, Value)> = vec![];
+        if !ws {
+            root.push(("method".into(), Value::str(&self.method)));
+        }
+        root.push(("url".into(), Value::str(&self.url)));
         if !self.query.is_empty() {
             root.push(("query".into(), params_value(&self.query)));
         }
@@ -450,7 +568,10 @@ impl HttpRequest {
         if let Some(a) = &self.auth {
             root.push(("auth".into(), a.to_value()));
         }
-        if let Some(b) = &self.body {
+        if ws && !self.messages.is_empty() {
+            root.push(("messages".into(), messages_value(&self.messages)));
+        }
+        if let Some(b) = self.body.as_ref().filter(|_| !ws) {
             let mut m = vec![("type".to_string(), Value::str(b.kind.as_str()))];
             if b.kind.has_fields() {
                 if !b.fields.is_empty() {
@@ -470,9 +591,17 @@ impl HttpRequest {
         if let Some(t) = &self.settings.timeout {
             s.push(("timeout".to_string(), Value::str(t)));
         }
+        let stream = self.kind.streams();
         for (k, b) in [
-            ("followRedirects", self.settings.follow_redirects),
+            (
+                "followRedirects",
+                self.settings.follow_redirects.filter(|_| !ws),
+            ),
             ("verifyTls", self.settings.verify_tls),
+            (
+                "autoReconnect",
+                self.settings.auto_reconnect.filter(|_| stream),
+            ),
         ] {
             if let Some(b) = b {
                 s.push((

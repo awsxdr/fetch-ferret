@@ -16,15 +16,23 @@
     readonly?: boolean;
     /** Which script this is, so that autocomplete only offers what it can use. */
     script?: ScriptKind;
+    /** The script belongs to a streaming request, so it can use `socket`. */
+    streaming?: boolean;
   }
-  let { value = $bindable(), language = "text", readonly = false, script }: Props = $props();
+  let {
+    value = $bindable(),
+    language = "text",
+    readonly = false,
+    script,
+    streaming = false,
+  }: Props = $props();
 
   let view: EditorView | undefined;
   const lang = new Compartment();
   function complete(context: CompletionContext) {
     const line = context.state.doc.lineAt(context.pos);
     const before = line.text.slice(0, context.pos - line.from);
-    const found = suggest(before, script ?? "post");
+    const found = suggest(before, script ?? "post", streaming);
     // Without a prefix or a dot to go on, wait until it's asked for with Ctrl+Space.
     const wanted = context.explicit || found?.replace || before.endsWith(".");
     if (!found || !wanted) return null;

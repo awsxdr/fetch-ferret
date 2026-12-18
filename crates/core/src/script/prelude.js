@@ -77,6 +77,15 @@
     randomUUID: () => host.uuid(),
   });
 
+  // A message is JSON if it parses as JSON, and text otherwise.
+  const parseData = (text) => {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return text;
+    }
+  };
+
   // ---- responses --------------------------------------------------------------------------
   const response = (r) => {
     const headers = {};
@@ -93,6 +102,8 @@
       header: (name) => headers[String(name).toLowerCase()],
       time: r.durationMs,
       size: r.size,
+      // Streaming requests only: what the server sent.
+      messages: r.messages?.map((m) => Object.freeze({ ...m, data: parseData(m.data) })),
       text: () => r.body,
       json: () => {
         try {
@@ -127,6 +138,80 @@
     // the interrupt somewhere to land.
     if (host.skip(reason === undefined ? "" : String(reason))) for (;;);
   };
+
+  // ---- socket ------------------------------------------------------------------------------
+  if (host.hasSocket) {
+    const tracked = async (work) => {
+      started();
+      try {
+        return await work();
+      } finally {
+        finished();
+      }
+    };
+    const answer = (reply) => {
+      if (reply[0] === "E") throw new Error(reply.slice(1));
+      return reply.slice(1);
+    };
+    const milliseconds = (value) => {
+      if (typeof value === "number") return value;
+      const m = /^\s*(\d+(?:\.\d+)?)\s*(ms|s|m)?\s*$/.exec(String(value));
+      if (!m) throw new TypeError(`"${value}" isn't a duration. Try 500, "500ms", "2s" or "1m"`);
+      return Number(m[1]) * { ms: 1, s: 1000, m: 60000 }[m[2] ?? "ms"];
+    };
+    const preview = (text) => (text.length > 200 ? `${text.slice(0, 200)}…` : text);
+
+    g.socket = Object.freeze({
+      connect: () => tracked(async () => response(JSON.parse(answer(await host.socketConnect())))),
+      send: (data) =>
+        tracked(async () => {
+          answer(await host.socketSend(typeof data === "string" ? data : JSON.stringify(data)));
+        }),
+      expect: (predicate, options = {}) =>
+        tracked(async () => {
+          if (typeof predicate !== "function") {
+            throw new TypeError(
+              "socket.expect(predicate, options): predicate should be a function",
+            );
+          }
+          const given = options.timeout ?? "5s";
+          const timeout = milliseconds(given);
+          const end = Date.now() + timeout;
+          let passed = 0;
+          let last = "";
+          const summary = () =>
+            passed === 0
+              ? "No messages arrived."
+              : `${passed} other message${passed === 1 ? "" : "s"} arrived. The last was ${preview(last)}`;
+          for (;;) {
+            const reply = await host.socketRecv(Math.max(0, end - Date.now()));
+            if (reply[0] === "T") {
+              throw new Error(
+                `socket.expect: no message matched within ${typeof given === "number" ? `${given} ms` : given}. ${summary()}`,
+              );
+            }
+            if (reply[0] === "C") {
+              throw new Error(`socket.expect: the connection closed first. ${summary()}`);
+            }
+            if (reply[0] === "E") throw new Error(reply.slice(1));
+            const message = JSON.parse(reply.slice(1));
+            const info = {
+              event: message.label,
+              id: message.id,
+              binary: message.binary,
+              raw: message.data,
+            };
+            if (await predicate(parseData(message.data), info)) return parseData(message.data);
+            passed++;
+            last = message.data;
+          }
+        }),
+      close: () =>
+        tracked(async () => {
+          await host.socketClose();
+        }),
+    });
+  }
 
   // ---- tests ------------------------------------------------------------------------------
   class AssertionError extends Error {

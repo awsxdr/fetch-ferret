@@ -59,14 +59,18 @@ pub fn read<T: Document>(src: &str) -> Result<T, String> {
     T::from_value(&parse::parse(src)?.to_value())
 }
 
+fn read_like<T: Document>(src: &str, like: &T) -> Result<T, String> {
+    T::from_value_like(&parse::parse(src)?.to_value(), like)
+}
+
 /// Returns `src` changed as little as possible so that it describes `new`.
 pub fn update<T: Document>(src: &str, new: &T) -> Result<String, String> {
-    let old: T = read(src)?;
+    let old: T = read_like(src, new)?;
     if old == *new {
         return Ok(src.to_string());
     }
     let (old, target) = (old.to_value(), new.to_value());
-    let verified = |out: &String| read::<T>(out).is_ok_and(|r| r == *new);
+    let verified = |out: &String| read_like(out, new).is_ok_and(|r| r == *new);
     if let Ok(out) = edit::precise(src, &old, &target)
         && verified(&out)
     {
@@ -92,7 +96,7 @@ pub fn create<T: Document>(doc: &T) -> Result<String, String> {
         .iter()
         .map(|(k, v)| emit::entry(k, v, 0, "\n"))
         .collect();
-    if read::<T>(&out)? != *doc {
+    if read_like(&out, doc)? != *doc {
         return Err("generated file did not read back correctly".into());
     }
     Ok(out)
@@ -100,6 +104,17 @@ pub fn create<T: Document>(doc: &T) -> Result<String, String> {
 
 pub fn read_request(src: &str) -> Result<HttpRequest, String> {
     read(src)
+}
+
+/// Reads a request file of a known kind.
+pub fn read_request_as(src: &str, kind: crate::model::RequestKind) -> Result<HttpRequest, String> {
+    read_like(
+        src,
+        &HttpRequest {
+            kind,
+            ..HttpRequest::default()
+        },
+    )
 }
 
 pub fn update_request(src: &str, new: &HttpRequest) -> Result<String, String> {

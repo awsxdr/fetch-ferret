@@ -1,5 +1,7 @@
 use super::*;
-use crate::model::{Body, BodyType, HttpRequest, Param};
+use crate::model::{
+    Body, BodyType, HttpRequest, Message, MessageType, Param, RequestKind, Settings,
+};
 use proptest::prelude::*;
 
 const BASE: &str = r##"# Creates an order. Needs a logged-in user.
@@ -365,4 +367,96 @@ proptest! {
         let out = update_request(&src, &b).unwrap();
         prop_assert_eq!(read_request(&out).unwrap(), b);
     }
+}
+
+// WebSocket and SSE files.
+fn ws_file() -> &'static str {
+    "# Live updates\nurl: \"{{wsUrl}}/orders/live\"\nmessages:\n  - name: Subscribe\n    type: json\n    content: |\n      { \"action\": \"subscribe\" }\n  - name: Ping\n    type: text\n    content: ping\nsettings:\n  autoReconnect: true\n"
+}
+
+#[test]
+fn a_websocket_file_reads_its_messages_and_settings() {
+    let r = read_request_as(ws_file(), RequestKind::Ws).unwrap();
+    assert_eq!(r.kind, RequestKind::Ws);
+    assert_eq!(r.url, "{{wsUrl}}/orders/live");
+    assert_eq!(r.messages.len(), 2);
+    assert_eq!(r.messages[0].kind, MessageType::Json);
+    assert_eq!(r.messages[0].content, "{ \"action\": \"subscribe\" }\n");
+    assert_eq!(r.messages[1].name, "Ping");
+    assert_eq!(r.settings.auto_reconnect, Some(true));
+}
+
+#[test]
+fn editing_a_websocket_file_keeps_the_comment_and_messages() {
+    let mut r = read_request_as(ws_file(), RequestKind::Ws).unwrap();
+    r.url = "wss://other".into();
+    let out = update(ws_file(), &r).unwrap();
+    assert!(
+        out.starts_with("# Live updates\nurl: \"wss://other\"\nmessages:"),
+        "{out}"
+    );
+    assert_eq!(read_request_as(&out, RequestKind::Ws).unwrap(), r);
+}
+
+#[test]
+fn messages_can_be_added_changed_and_removed() {
+    let mut r = read_request_as(ws_file(), RequestKind::Ws).unwrap();
+    r.messages[1].content = "pong".into();
+    r.messages.push(Message {
+        name: "Unsubscribe".into(),
+        kind: MessageType::Json,
+        content: "{\n  \"action\": \"unsubscribe\"\n}".into(),
+    });
+    let out = update(ws_file(), &r).unwrap();
+    assert_eq!(read_request_as(&out, RequestKind::Ws).unwrap(), r);
+    r.messages.remove(0);
+    let out = update(&out, &r).unwrap();
+    assert_eq!(read_request_as(&out, RequestKind::Ws).unwrap(), r);
+}
+
+#[test]
+fn a_new_websocket_file_has_no_method_or_body() {
+    let r = HttpRequest {
+        kind: RequestKind::Ws,
+        method: "GET".into(),
+        url: "ws://x".into(),
+        messages: vec![Message {
+            name: "Hi".into(),
+            kind: MessageType::Text,
+            content: "hello".into(),
+        }],
+        ..Default::default()
+    };
+    let text = new_request(&r).unwrap();
+    assert!(!text.contains("method"), "{text}");
+    assert!(text.contains("messages:"), "{text}");
+    assert_eq!(
+        read_request_as(&text, RequestKind::Ws).unwrap().messages,
+        r.messages
+    );
+}
+
+#[test]
+fn an_sse_file_takes_a_method_and_a_body_like_http() {
+    let r = HttpRequest {
+        kind: RequestKind::Sse,
+        method: "POST".into(),
+        url: "http://x/stream".into(),
+        body: Some(Body {
+            kind: BodyType::Json,
+            content: "{\"stream\":true}".into(),
+            fields: vec![],
+        }),
+        settings: Settings {
+            auto_reconnect: Some(false),
+            ..Settings::default()
+        },
+        ..Default::default()
+    };
+    let text = new_request(&r).unwrap();
+    assert!(
+        text.contains("method: POST") && text.contains("autoReconnect: false"),
+        "{text}"
+    );
+    assert_eq!(read_request_as(&text, RequestKind::Sse).unwrap(), r);
 }

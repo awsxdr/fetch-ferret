@@ -129,6 +129,13 @@ impl Store {
             .prepare(&self.values(root, env.as_deref()), request)
     }
 
+    /// Substitutes variables in some text, such as a WebSocket message about to be sent.
+    pub fn expand(&self, root: &Path, text: &str) -> Result<String, String> {
+        let env = self.environment(root);
+        Context::load(root, None, env.as_deref(), &system_env)?
+            .expand_text(&self.values(root, env.as_deref()), text)
+    }
+
     /// How each variable resolves in the given environment, which needn't be the selected one.
     pub fn describe(
         &self,

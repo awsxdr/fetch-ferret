@@ -10,17 +10,20 @@
 
   let { tab }: { tab: Tab } = $props();
 
-  const sections = [
+  const kind = $derived(tab.draft.kind);
+  const streams = $derived(kind !== "http");
+  // A WebSocket has messages to send where the other kinds have a body.
+  const sections = $derived([
     "Params",
     "Headers",
     "Auth",
-    "Body",
+    kind === "ws" ? "Messages" : "Body",
     "Pre",
     "Post",
     "Tests",
     "Settings",
     "Docs",
-  ];
+  ]);
   let section = $state("Params");
 
   let inherited = $state<InheritedHeader[]>([]);
@@ -77,21 +80,48 @@
 </script>
 
 <div class="bar">
-  <select aria-label="Method" bind:value={tab.draft.method}>
-    {#each methods.includes(tab.draft.method) ? methods : [...methods, tab.draft.method] as m (m)}
-      <option>{m}</option>
-    {/each}
-  </select>
+  {#if kind === "ws"}
+    <span class="kind ws" title="WebSocket">WS</span>
+  {:else}
+    {#if kind === "sse"}<span class="kind sse" title="Server-sent events">SSE</span>{/if}
+    <select aria-label="Method" bind:value={tab.draft.method}>
+      {#each methods.includes(tab.draft.method) ? methods : [...methods, tab.draft.method] as m (m)}
+        <option>{m}</option>
+      {/each}
+    </select>
+  {/if}
   <input
     class="url"
-    placeholder="https://api.example.com/orders"
+    placeholder={kind === "ws"
+      ? "wss://api.example.com/live"
+      : kind === "sse"
+        ? "https://api.example.com/events"
+        : "https://api.example.com/orders"}
     spellcheck="false"
     bind:value={tab.draft.url}
   />
-  {#if tab.sending}
+  {#if !streams}
+    {#if tab.sending}
+      <button onclick={() => api.cancel(tab.sending!)}>Cancel</button>
+    {:else}
+      <button class="primary" title="Ctrl+Enter" onclick={() => store.send(tab)}>Send</button>
+    {/if}
+  {:else if tab.sending}
     <button onclick={() => api.cancel(tab.sending!)}>Cancel</button>
+  {:else if tab.log.active}
+    <button title="Close the connection" onclick={() => store.disconnect(tab)}>Disconnect</button>
   {:else}
-    <button class="primary" title="Ctrl+Enter" onclick={() => store.send(tab)}>Send</button>
+    <button class="primary" title="Ctrl+Enter" onclick={() => store.connect(tab)}>
+      {tab.log.state.kind === "closed" ? "Reconnect" : "Connect"}
+    </button>
+    {#if tab.draft.scripts.tests.trim()}
+      <button
+        title="Runs the Tests script, which connects by itself"
+        onclick={() => store.runTest(tab)}
+      >
+        Run test
+      </button>
+    {/if}
   {/if}
   <button
     class="icon"
@@ -141,6 +171,51 @@
     </div>
   {:else if section === "Auth"}
     <AuthEditor bind:auth={tab.draft.auth} inherit="Inherit" />
+  {:else if section === "Messages"}
+    <div class="messages">
+      <p class="note">
+        Saved messages to send once connected. Pick one in the box under the log, or send it from
+        here. <code>{"{{variables}}"}</code> are filled in when it's sent.
+      </p>
+      {#each tab.draft.messages as message, i (i)}
+        <div class="message">
+          <div class="line">
+            <input aria-label="Message name" placeholder="Name" bind:value={message.name} />
+            <select aria-label="Message type" bind:value={message.kind}>
+              <option value="text">Text</option>
+              <option value="json">JSON</option>
+            </select>
+            <button
+              type="button"
+              disabled={tab.log.state.kind !== "open" || !message.content}
+              onclick={() => store.sendMessage(tab, message.content)}
+            >
+              Send
+            </button>
+            <button
+              type="button"
+              aria-label="Remove {message.name || `message ${i + 1}`}"
+              onclick={() => tab.draft.messages.splice(i, 1)}
+            >
+              ×
+            </button>
+          </div>
+          <textarea
+            aria-label="Content of {message.name || `message ${i + 1}`}"
+            rows="3"
+            spellcheck="false"
+            bind:value={message.content}></textarea>
+        </div>
+      {/each}
+      <div>
+        <button
+          type="button"
+          onclick={() => tab.draft.messages.push({ name: "", kind: "text", content: "" })}
+        >
+          + Add message
+        </button>
+      </div>
+    </div>
   {:else if section === "Body"}
     <label>
       Type
@@ -164,7 +239,11 @@
     {/if}
   {:else if section === "Pre" || section === "Post" || section === "Tests"}
     <p class="note">
-      {#if section === "Pre"}
+      {#if section === "Tests" && streams}
+        Runs when you press Run test. Connect with <code>await socket.connect()</code>, then
+        <code>socket.send(...)</code>, <code>await socket.expect(m =&gt; ...)</code> and
+        <code>socket.close()</code>. Pre runs before it, and Post after the connection closes.
+      {:else if section === "Pre"}
         Runs before the request is sent, after the project's and folders' Pre scripts. Change the
         request with <code>req</code>, or call <code>skip("reason")</code> to skip it when another
         script runs it with <code>run()</code>.
@@ -177,11 +256,26 @@
       {/if}
     </p>
     {#if section === "Pre"}
-      <CodeEditor bind:value={tab.draft.scripts.pre} language="javascript" script="pre" />
+      <CodeEditor
+        bind:value={tab.draft.scripts.pre}
+        language="javascript"
+        script="pre"
+        streaming={streams}
+      />
     {:else if section === "Post"}
-      <CodeEditor bind:value={tab.draft.scripts.post} language="javascript" script="post" />
+      <CodeEditor
+        bind:value={tab.draft.scripts.post}
+        language="javascript"
+        script="post"
+        streaming={streams}
+      />
     {:else}
-      <CodeEditor bind:value={tab.draft.scripts.tests} language="javascript" script="tests" />
+      <CodeEditor
+        bind:value={tab.draft.scripts.tests}
+        language="javascript"
+        script="tests"
+        streaming={streams}
+      />
     {/if}
   {:else if section === "Settings"}
     <div class="settings">
@@ -193,7 +287,17 @@
           oninput={(e) => (tab.draft.settings.timeout = e.currentTarget.value || null)}
         />
       </label>
-      <label>
+      {#if streams}
+        <label class="check">
+          <input
+            type="checkbox"
+            checked={tab.draft.settings.autoReconnect ?? false}
+            onchange={(e) => (tab.draft.settings.autoReconnect = e.currentTarget.checked || null)}
+          />
+          Reconnect automatically when the connection drops
+        </label>
+      {/if}
+      <label class:hidden={kind === "ws"}>
         Follow redirects
         <select
           value={String(tab.draft.settings.followRedirects ?? "")}
@@ -311,5 +415,50 @@
   .settings label {
     display: grid;
     gap: 4px;
+  }
+  .settings label.check {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .settings label.hidden {
+    display: none;
+  }
+  .kind {
+    align-self: center;
+    font: 600 11px var(--mono);
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: var(--hover);
+  }
+  .kind.sse {
+    color: #8a5fd1;
+  }
+  .kind.ws {
+    color: #17a2a2;
+  }
+  .messages {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    overflow: auto;
+    min-height: 0;
+  }
+  .message {
+    display: grid;
+    gap: 4px;
+  }
+  .message .line {
+    display: flex;
+    gap: 6px;
+  }
+  .message .line input {
+    flex: 1;
+    min-width: 0;
+  }
+  .message textarea {
+    font-family: var(--mono);
+    font-size: 12px;
+    resize: vertical;
   }
 </style>

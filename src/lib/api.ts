@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { HttpRequest } from "./bindings/HttpRequest";
+import type { Batch } from "./bindings/Batch";
 import type { HttpResponse } from "./bindings/HttpResponse";
 import type { InheritedHeader } from "./bindings/InheritedHeader";
 import type { LoadedRequest } from "./bindings/LoadedRequest";
@@ -12,7 +13,12 @@ import type { ScopeChange } from "./bindings/ScopeChange";
 import type { ScopeConfig } from "./bindings/ScopeConfig";
 import type { VariableInfo } from "./bindings/VariableInfo";
 
-export type { HttpRequest, HttpResponse, Project, RunReport };
+export type { Batch, HttpRequest, HttpResponse, Project, RunReport };
+
+/** New events for one tab's live connection. */
+export type StreamUpdate = Batch & { id: string };
+/** Sent once the Post scripts of a connection opened by hand have run. */
+export type StreamFinished = { id: string; report: RunReport };
 
 type Path = string | null;
 
@@ -48,6 +54,14 @@ export const api = {
     invoke<VariableInfo[]>("list_variables", { environment }),
   setSecret: (environment: string | null, name: string, value: string | null) =>
     invoke<void>("set_secret", { environment, name, value }),
+  streamConnect: (id: string, path: Path, request: HttpRequest) =>
+    invoke<RunReport>("stream_connect", { id, path, request }),
+  streamTest: (id: string, path: Path, request: HttpRequest) =>
+    invoke<RunReport>("stream_test", { id, path, request }),
+  streamSend: (id: string, text: string) => invoke<void>("stream_send", { id, text }),
+  streamDisconnect: (id: string) => invoke<void>("stream_disconnect", { id }),
+  streamClear: (id: string) => invoke<void>("stream_clear", { id }),
+  streamForget: (id: string) => invoke<void>("stream_forget", { id }),
   clearScriptValue: (environment: string | null, name: string) =>
     invoke<void>("clear_script_value", { environment, name }),
   unignoredDotenv: () => invoke<string[]>("unignored_dotenv"),

@@ -171,7 +171,7 @@ impl Project {
     }
 
     fn request(self, path: &str, request: HttpRequest) -> Self {
-        let file = format!("requests/{path}.http.yaml");
+        let file = format!("requests/{path}{}", request.kind.suffix());
         self.write(&file, &yaml::new_request(&request).unwrap());
         self
     }
@@ -636,4 +636,254 @@ async fn project_and_folder_scripts_also_run_for_called_requests() {
     let report = p.send("a").await;
     assert_eq!(report.error, None);
     assert_eq!(lines(&report), ["project pre for a", "project pre for b"]);
+}
+
+// Streaming requests.
+use crate::stream::{
+    self,
+    tests::{sse_server, ws_server},
+};
+
+fn ws(port: u16, pre: &str, post: &str, tests: &str) -> HttpRequest {
+    HttpRequest {
+        kind: RequestKind::Ws,
+        method: "GET".into(),
+        url: format!("ws://127.0.0.1:{port}/live"),
+        scripts: Scripts {
+            pre: pre.into(),
+            post: post.into(),
+            tests: tests.into(),
+        },
+        ..HttpRequest::default()
+    }
+}
+
+struct Streaming {
+    run: StreamRun,
+    setup: Arc<Setup>,
+}
+
+async fn start(p: &Project, request: HttpRequest) -> Result<Streaming, Box<RunReport>> {
+    let setup = p.setup();
+    let kind = request.kind;
+    let session = Arc::new(Session::new(kind, tokio::runtime::Handle::current()));
+    let path = format!("live{}", kind.suffix());
+    let run = start_stream(setup.clone(), session, Some(path), request).await?;
+    Ok(Streaming { run, setup })
+}
+
+async fn first_message(s: &Session) -> crate::stream::Inbound {
+    match s.recv(Duration::from_secs(5)).await {
+        stream::Recv::Message(m) => m,
+        _ => panic!("no message"),
+    }
+}
+
+#[tokio::test]
+async fn pre_and_post_scripts_wrap_a_connection_opened_by_hand() {
+    let (port, heads) = ws_server().await;
+    let p = Project::new()
+        .await
+        .project_scripts("", "console.log('project post')");
+    let request = ws(
+        port,
+        "console.log('pre'); vars.set('room', '7'); req.headers['X-Room'] = vars.get('room')",
+        "console.log('post saw ' + res.messages.length + ' messages, status ' + res.status);
+         vars.set('last', res.messages[res.messages.length - 1].data)",
+        "",
+    );
+    let streaming = start(&p, request).await.ok().unwrap();
+    // The Pre script has run, and its output is available before anything connects.
+    let report = streaming.run.report_so_far(None);
+    assert_eq!(lines(&report), ["pre"]);
+
+    let handshake = streaming.run.connect().await.unwrap();
+    assert_eq!(handshake.status, 101);
+    let session = streaming.run.session();
+    first_message(session).await;
+    session.send("hello".into()).unwrap();
+    assert_eq!(first_message(session).await.data, "echo:hello");
+    session.disconnect();
+    session.closed().await;
+
+    let report = streaming.run.finish().await;
+    assert_eq!(report.error, None);
+    assert_eq!(
+        lines(&report),
+        ["post saw 2 messages, status 101", "project post"]
+    );
+    assert_eq!(p.var("last").as_deref(), Some("echo:hello"));
+    assert!(heads.lock().unwrap()[0].contains("x-room: 7"));
+}
+
+#[tokio::test]
+async fn a_failing_pre_script_stops_a_stream_before_it_connects() {
+    let (port, heads) = ws_server().await;
+    let p = Project::new().await;
+    let request = ws(port, "console.log('before'); null.boom", "", "");
+    let report = start(&p, request).await.err().unwrap();
+    assert!(report.error.as_ref().unwrap().contains("request pre:1"));
+    assert_eq!(lines(&report), ["before"]);
+    assert!(heads.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_unresolved_variable_stops_a_stream_before_it_connects() {
+    let p = Project::new().await;
+    let mut request = ws(1, "", "", "");
+    request.url = "ws://127.0.0.1:1/{{missing}}".into();
+    let report = start(&p, request).await.err().unwrap();
+    assert!(
+        report
+            .error
+            .unwrap()
+            .contains("unresolved variables: missing")
+    );
+}
+
+#[tokio::test]
+async fn post_scripts_do_not_run_for_a_connection_that_never_opened() {
+    let p = Project::new().await;
+    let request = ws(1, "", "console.log('post')", "");
+    let streaming = start(&p, request).await.ok().unwrap();
+    assert!(streaming.run.connect().await.is_err());
+    let report = streaming.run.finish().await;
+    assert!(report.console.is_empty());
+}
+
+#[tokio::test]
+async fn the_test_script_drives_a_websocket() {
+    let (port, _) = ws_server().await;
+    let p = Project::new().await;
+    let tests = "const handshake = await socket.connect();
+        test('upgraded', () => expect(handshake.status).toBe(101));
+        const hello = await socket.expect(m => m.type === 'hello');
+        test('says hello', () => expect(hello.type).toBe('hello'));
+        await socket.send('ping');
+        const reply = await socket.expect(m => typeof m === 'string' && m.startsWith('echo:'));
+        test('echoes', () => expect(reply).toBe('echo:ping'));
+        await socket.close();";
+    let streaming = start(&p, ws(port, "", "console.log('post ran')", tests))
+        .await
+        .ok()
+        .unwrap();
+    assert_eq!(streaming.run.run_test().await, None);
+    assert!(streaming.run.session().is_closed());
+    let report = streaming.run.finish().await;
+    assert_eq!(report.error, None);
+    let results: Vec<_> = report
+        .tests
+        .iter()
+        .map(|t| (t.name.as_str(), t.passed))
+        .collect();
+    assert_eq!(
+        results,
+        [("upgraded", true), ("says hello", true), ("echoes", true)]
+    );
+    // Post runs after the connection closes, in test mode too.
+    assert_eq!(lines(&report), ["post ran"]);
+}
+
+#[tokio::test]
+async fn a_test_that_times_out_fails_with_what_arrived_and_still_closes() {
+    let (port, _) = ws_server().await;
+    let p = Project::new().await;
+    let tests = "await socket.connect();
+        await socket.expect(m => m.type === 'never', { timeout: '300ms' });";
+    let streaming = start(&p, ws(port, "", "", tests)).await.ok().unwrap();
+    let error = streaming.run.run_test().await.unwrap();
+    assert!(error.contains("no message matched within 300ms"), "{error}");
+    assert!(error.contains("hello"), "{error}");
+    assert!(streaming.run.session().is_closed());
+}
+
+#[tokio::test]
+async fn a_test_script_that_forgets_to_close_does_not_leave_the_connection_open() {
+    let (port, _) = ws_server().await;
+    let p = Project::new().await;
+    let streaming = start(&p, ws(port, "", "", "await socket.connect()"))
+        .await
+        .ok()
+        .unwrap();
+    assert_eq!(streaming.run.run_test().await, None);
+    assert!(streaming.run.session().is_closed());
+}
+
+#[tokio::test]
+async fn running_the_test_needs_a_test_script() {
+    let (port, _) = ws_server().await;
+    let p = Project::new().await;
+    let streaming = start(&p, ws(port, "", "", "")).await.ok().unwrap();
+    assert!(
+        streaming
+            .run
+            .run_test()
+            .await
+            .unwrap()
+            .contains("no Tests script")
+    );
+}
+
+#[tokio::test]
+async fn a_streaming_test_can_call_http_requests() {
+    let (port, _) = ws_server().await;
+    let p = Project::new().await.request(
+        "login",
+        scripted("/login", "", "vars.set('token', res.json().token)", ""),
+    );
+    let tests = "await socket.connect();
+        const login = await run('login');
+        test('logged in', () => expect(login.status).toBe(200));
+        await socket.send('token ' + vars.get('token'));
+        const reply = await socket.expect(m => typeof m === 'string' && m.startsWith('echo:'));
+        test('server saw the token', () => expect(reply).toBe('echo:token abc123'));";
+    let streaming = start(&p, ws(port, "", "", tests)).await.ok().unwrap();
+    assert_eq!(streaming.run.run_test().await, None);
+    let report = streaming.run.finish().await;
+    assert!(report.tests.iter().all(|t| t.passed), "{report:?}");
+    assert_eq!(report.tests.len(), 2);
+}
+
+#[tokio::test]
+async fn the_test_script_can_wait_for_server_sent_events() {
+    let (port, _) = sse_server().await;
+    let p = Project::new().await;
+    let request = HttpRequest {
+        kind: RequestKind::Sse,
+        method: "GET".into(),
+        url: format!("http://127.0.0.1:{port}/events"),
+        scripts: Scripts {
+            tests: "await socket.connect();
+                const greeting = await socket.expect((data, info) => info.event === 'greeting');
+                test('named event', () => expect(greeting).toBe('hi'));
+                const json = await socket.expect(m => m.n === 2);
+                test('json event', () => expect(json.n).toBe(2));
+                let refused;
+                try { await socket.send('x') } catch (e) { refused = e.message }
+                test('sse cannot send', () => expect(refused).toContain('only WebSocket'));"
+                .into(),
+            ..Scripts::default()
+        },
+        ..HttpRequest::default()
+    };
+    let streaming = start(&p, request).await.ok().unwrap();
+    assert_eq!(streaming.run.run_test().await, None);
+    let report = streaming.run.finish().await;
+    assert!(report.tests.iter().all(|t| t.passed), "{report:?}");
+    assert_eq!(report.tests.len(), 3);
+}
+
+#[tokio::test]
+async fn cancelling_skips_the_post_scripts() {
+    let (port, _) = ws_server().await;
+    let p = Project::new().await;
+    let streaming = start(&p, ws(port, "", "console.log('post')", ""))
+        .await
+        .ok()
+        .unwrap();
+    streaming.run.connect().await.unwrap();
+    streaming.setup.cancel.cancel();
+    streaming.run.session().disconnect();
+    streaming.run.session().closed().await;
+    assert!(streaming.run.finish().await.console.is_empty());
 }
