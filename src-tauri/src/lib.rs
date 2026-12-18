@@ -1,5 +1,6 @@
 //! Thin Tauri shell: commands that call into `fetchferret-core`, plus the file watcher.
 
+mod menu;
 mod variables;
 
 use std::{
@@ -816,7 +817,14 @@ pub fn run() {
                 None => app.path().app_data_dir()?,
             };
             app.manage(variables::Store::load(&dir));
+            let (menu, items) = menu::build(app.handle())?;
+            app.set_menu(menu)?;
+            app.manage(items);
             Ok(())
+        })
+        .on_menu_event(|app, event| {
+            // The page decides what each item does.
+            let _ = app.emit("menu", event.id().as_ref());
         })
         .invoke_handler(tauri::generate_handler![
             startup_path,
@@ -857,6 +865,8 @@ pub fn run() {
             add_cookie,
             postman_preview,
             postman_import,
+            menu::set_menu_state,
+            menu::open_repository,
             parse_curl,
             export_curl,
             oauth_status,

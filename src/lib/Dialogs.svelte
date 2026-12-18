@@ -6,6 +6,7 @@
   import Params from "./Params.svelte";
   import { store } from "./store.svelte";
   import CookiesDialog from "./CookiesDialog.svelte";
+  import AboutDialog from "./AboutDialog.svelte";
   import CurlCopyDialog from "./CurlCopyDialog.svelte";
   import CurlImportDialog from "./CurlImportDialog.svelte";
   import HistoryDialog from "./HistoryDialog.svelte";
@@ -83,6 +84,8 @@
   <CookiesDialog />
 {:else if dialog?.kind === "settings"}
   <SettingsDialog />
+{:else if dialog?.kind === "about"}
+  <AboutDialog />
 {:else if dialog?.kind === "postman"}
   <PostmanDialog />
 {:else if dialog?.kind === "curlImport"}

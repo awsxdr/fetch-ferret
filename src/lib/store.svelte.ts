@@ -1,5 +1,6 @@
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   api,
   type HttpRequest,
@@ -53,7 +54,8 @@ export type Dialog =
   | { kind: "settings" }
   | { kind: "curlImport" }
   | { kind: "postman" }
-  | { kind: "curlCopy" };
+  | { kind: "curlCopy" }
+  | { kind: "about" };
 
 /** The most events kept for a connection. The backend keeps the same number. */
 export const MAX_EVENTS = 10_000;
@@ -248,6 +250,62 @@ class Store {
     this.histories = only ? { ...this.histories, ...found } : found;
   }
 
+  /** Does what a menu item says. The menu is the system's, and only sends the item's id. */
+  menu(id: string) {
+    // Closing the window asks about unsaved work by itself.
+    if (id === "exit") return void getCurrentWindow().close();
+    // Not while something is already asking a question.
+    if (this.dialog || this.pending || this.naming) return;
+    const open = (dialog: Dialog) => (this.dialog = dialog);
+    switch (id) {
+      case "new-project":
+        return this.choose("create");
+      case "open-project":
+        return this.choose("open");
+      case "import-postman":
+        return open({ kind: "postman" });
+      case "settings":
+        return open({ kind: "settings" });
+      case "about":
+        return open({ kind: "about" });
+    }
+    if (!this.project) return;
+    const tab = this.active;
+    switch (id) {
+      case "new-http":
+        return this.newRequest("http");
+      case "new-sse":
+        return this.newRequest("sse");
+      case "new-ws":
+        return this.newRequest("ws");
+      case "new-curl":
+        return open({ kind: "curlImport" });
+      case "new-environment":
+        return open({ kind: "newEnvironment" });
+      case "variables":
+        return open({ kind: "variables" });
+      case "project-settings":
+        return open({ kind: "scope", file: "project.yaml" });
+      case "cookies":
+        return open({ kind: "cookies" });
+      case "save":
+        if (tab && (isDirty(tab) || tab.untitled) && !tab.conflict) this.save(tab);
+        return;
+      case "close-tab":
+        if (tab) this.close(tab);
+        return;
+      case "rename":
+        if (tab && !tab.untitled) open({ kind: "rename", path: tab.path });
+        return;
+      case "delete":
+        if (tab && !tab.untitled) open({ kind: "delete", path: tab.path });
+        return;
+      case "copy-curl":
+        if (tab && tab.draft.kind !== "ws") open({ kind: "curlCopy" });
+        return;
+    }
+  }
+
   async init() {
     const startup = await api.startupPath();
     const path = startup ?? localStorage.getItem("lastProject");
@@ -255,6 +313,7 @@ class Store {
     await listen<StreamUpdate>("stream-events", (e) => {
       this.tabs.find((t) => t.id === e.payload.id)?.log.add(e.payload);
     });
+    await listen<string>("menu", (e) => this.menu(e.payload));
     await listen("history-changed", () => {
       this.refreshHistory();
       this.authTick++;

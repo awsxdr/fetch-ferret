@@ -124,15 +124,6 @@
       </button>
     {/if}
   {/if}
-  {#if kind !== "ws"}
-    <button
-      title="Copy this request as a curl command"
-      aria-label="Copy as curl"
-      onclick={() => (store.dialog = { kind: "curlCopy" })}
-    >
-      curl
-    </button>
-  {/if}
   <button
     class="icon"
     title="Save (Ctrl+S)"

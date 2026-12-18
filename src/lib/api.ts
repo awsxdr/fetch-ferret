@@ -70,6 +70,10 @@ export const api = {
   /** Imports them as a new project in an empty folder, and opens it. */
   postmanImport: (paths: string[], destination: string) =>
     invoke<Project>("postman_import", { paths, destination }),
+  /** Tells the menu what's open, so that it can grey out what doesn't apply. */
+  setMenuState: (project: boolean, tab: boolean, saved: boolean, curl: boolean) =>
+    invoke<void>("set_menu_state", { project, tab, saved, curl }),
+  openRepository: () => invoke<void>("open_repository"),
   /** Reads a pasted curl command. A null shell means work it out. */
   parseCurl: (text: string, shell: CurlShell | null) =>
     invoke<CurlImport>("parse_curl", { text, shell }),

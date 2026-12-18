@@ -2,6 +2,7 @@
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { onMount } from "svelte";
+  import { api } from "./lib/api";
   import Dialogs from "./lib/Dialogs.svelte";
   import Icon from "./lib/Icon.svelte";
   import RequestEditor from "./lib/RequestEditor.svelte";
@@ -50,6 +51,19 @@
     }
   }
 
+  // The menu greys out what doesn't apply to what's open.
+  $effect(() => {
+    const tab = store.active;
+    api
+      .setMenuState(
+        !!store.project,
+        !!tab,
+        !!tab && !tab.untitled,
+        !!tab && tab.draft.kind !== "ws",
+      )
+      .catch(() => {});
+  });
+
   onMount(() => {
     store.init();
     let timer: ReturnType<typeof setTimeout>;
@@ -91,38 +105,6 @@
     <aside>
       <header>
         <strong title={store.project.root}>{store.project.name}</strong>
-        <button
-          class="icon"
-          title="New project"
-          aria-label="New project"
-          onclick={() => store.choose("create")}
-        >
-          <Icon name="new-project" />
-        </button>
-        <button
-          class="icon"
-          title="Open project"
-          aria-label="Open project"
-          onclick={() => store.choose("open")}
-        >
-          <Icon name="open-project" />
-        </button>
-        <button
-          class="icon"
-          title="Import a Postman collection"
-          aria-label="Import a Postman collection"
-          onclick={() => (store.dialog = { kind: "postman" })}
-        >
-          <Icon name="import" />
-        </button>
-        <button
-          class="icon"
-          title="Settings: proxy and certificates"
-          aria-label="Settings"
-          onclick={() => (store.dialog = { kind: "settings" })}
-        >
-          <Icon name="gear" />
-        </button>
       </header>
       <div class="environment">
         <select
@@ -149,22 +131,6 @@
           onclick={() => (store.dialog = { kind: "variables" })}
         >
           <Icon name="variables" />
-        </button>
-        <button
-          class="icon"
-          title="Cookies"
-          aria-label="Cookies"
-          onclick={() => (store.dialog = { kind: "cookies" })}
-        >
-          <Icon name="cookie" />
-        </button>
-        <button
-          class="icon"
-          title="Project settings"
-          aria-label="Project settings"
-          onclick={() => (store.dialog = { kind: "scope", file: "project.yaml" })}
-        >
-          <Icon name="settings" />
         </button>
       </div>
       {#each store.warnings as warning (warning)}

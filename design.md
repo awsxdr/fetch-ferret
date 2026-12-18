@@ -645,6 +645,20 @@ auth:
 - Each shell needs its own quoting, and the Windows shells hand their arguments to `curl.exe` differently: PowerShell 7.3+ passes them on as they are, Windows PowerShell 5.1 loses double quotes unless they're written `\"`, and Command Prompt writes `^"` and `^&` so that its own idea of quoting doesn't get in the way. A body with line breaks, which Command Prompt can't carry, has its JSON put on one line, or is sent from a file.
 - The quoting is tested by running the commands: Git Bash, PowerShell 7, Windows PowerShell 5.1 and Command Prompt are started with real `curl.exe` against a local server, and with awkward text in headers, bodies, forms and queries, what arrives is compared with what was meant. A shell that isn't installed is skipped.
 
+### 8.6 The menu bar
+
+The menu is the system's own: the bar at the top of the screen on macOS and in the window elsewhere. That makes it reachable by keyboard and with a screen reader without work of ours, and it shows each shortcut. An item does nothing itself. It tells the page which item it is, and the page does what the button for it would.
+
+- **File:** New ▸ (Project…, Request ▸ HTTP request, Server-sent events request, WebSocket request, From a curl command…, then Environment…), Open project…, Import ▸ Postman collection…, Save, Rename…, Delete…, Close tab, and on Windows and Linux Settings… and Exit.
+- **Edit:** Undo, Redo, Cut, Copy, Paste, Select All, then Copy as curl command…
+- **Project:** Variables…, Project settings…, Cookies…
+- **Help:** About, on Windows and Linux. Other importers will be added under Import.
+- **macOS** follows its own convention instead: About, Settings… (⌘,) and Quit are in the application menu, and there's a Window menu. Quit asks about unsaved work, as closing the window does.
+- Shortcuts: Ctrl+N a new HTTP request, Ctrl+Shift+N a new project, Ctrl+O open a project, Ctrl+S save, Ctrl+W close the tab, Ctrl+, Settings (⌘ on macOS). Ctrl+Enter sends, and is on the request bar rather than in a menu.
+- An item that doesn't apply is greyed out: most of them without a project, and Save, Rename, Delete, Close tab and Copy as curl without a request open. Rename and Delete need a saved request, and Copy as curl isn't offered for a WebSocket.
+- What's left on screen is what's used all the time: the project's name, the environment and its Variables button, + New request, and on a request Send and Save. The icons for the project actions, cookies, settings and importing, and the curl button, are in the menu instead.
+- The About box shows the name, version, licence and the project's address. A list of third-party licences will go there when there is one.
+
 ## 9. Postman import
 
 The import button in the sidebar (or on the welcome screen) imports a Postman collection, and any environments and globals exported with it, as a new project in an empty folder. Collection v2.1 and v2.0 are read. A preview says what it will make and what can't be converted before anything is written.
