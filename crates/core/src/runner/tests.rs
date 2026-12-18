@@ -100,6 +100,7 @@ struct Project {
     dir: tempfile::TempDir,
     seen: Arc<Mutex<Vec<Seen>>>,
     values: Arc<Mutex<Values>>,
+    history: Arc<crate::history::History>,
 }
 
 impl Project {
@@ -110,6 +111,7 @@ impl Project {
             dir,
             seen,
             values: Arc::default(),
+            history: Arc::default(),
         };
         project.scope(
             "project.yaml",
@@ -170,6 +172,23 @@ impl Project {
         self.scope("project.yaml", config)
     }
 
+    /// Declares a secret variable and gives it a value for this session.
+    fn secret(self, name: &str, value: &str) -> Self {
+        let text = fs::read_to_string(self.dir.path().join("project.yaml")).unwrap();
+        let mut config: ScopeConfig = yaml::read(&text).unwrap();
+        config.vars.push(VarDecl {
+            name: name.into(),
+            secret: true,
+            ..VarDecl::default()
+        });
+        self.values
+            .lock()
+            .unwrap()
+            .typed
+            .insert(name.into(), value.into());
+        self.scope("project.yaml", config)
+    }
+
     fn request(self, path: &str, request: HttpRequest) -> Self {
         let file = format!("requests/{path}{}", request.kind.suffix());
         self.write(&file, &yaml::new_request(&request).unwrap());
@@ -183,13 +202,15 @@ impl Project {
             Arc::new(|_| None),
             self.values.clone(),
             Arc::default(),
+            Arc::default(),
+            self.history.clone(),
         )
     }
 
     async fn send(&self, path: &str) -> RunReport {
         let file = format!("{path}.http.yaml");
         let loaded = project::load(self.dir.path(), &file).unwrap();
-        run(self.setup(), Some(file), loaded.request).await
+        run(self.setup(), Some(file), None, loaded.request).await
     }
 
     fn var(&self, name: &str) -> Option<String> {
@@ -599,7 +620,7 @@ async fn an_unresolved_variable_is_reported_before_sending() {
 async fn an_unsaved_request_can_be_run() {
     let p = Project::new().await;
     let request = scripted("/echo/x", "", "console.log(res.status)", "");
-    let report = run(p.setup(), None, request).await;
+    let report = run(p.setup(), None, None, request).await;
     assert_eq!(report.error, None);
     assert_eq!(lines(&report), ["200"]);
 }
@@ -617,7 +638,7 @@ async fn cancelling_stops_a_request_that_is_waiting_for_the_server() {
     });
     let loaded = project::load(p.dir.path(), "a.http.yaml").unwrap();
     let started = std::time::Instant::now();
-    let report = run(setup, Some("a.http.yaml".into()), loaded.request).await;
+    let report = run(setup, Some("a.http.yaml".into()), None, loaded.request).await;
     assert_eq!(report.error.as_deref(), Some("cancelled"));
     assert!(started.elapsed() < Duration::from_secs(5));
     assert!(report.console.is_empty());
@@ -886,4 +907,125 @@ async fn cancelling_skips_the_post_scripts() {
     streaming.run.session().disconnect();
     streaming.run.session().closed().await;
     assert!(streaming.run.finish().await.console.is_empty());
+}
+
+// History.
+#[tokio::test]
+async fn a_request_that_is_sent_is_recorded_with_secrets_masked() {
+    let mut request = get("/echo/a");
+    request.headers = vec![Param {
+        name: "Authorization".into(),
+        value: "Bearer {{key}}".into(),
+        ..Param::default()
+    }];
+    let p = Project::new()
+        .await
+        .secret("key", "hunter2")
+        .request("a", request);
+    assert_eq!(p.send("a").await.error, None);
+
+    let list = p.history.list("a.http.yaml");
+    assert_eq!(list.len(), 1);
+    assert_eq!((list[0].status, list[0].nested), (Some(200), false));
+    assert!(list[0].url.ends_with("/echo/a"));
+
+    let shown = p.history.get(list[0].id, false).unwrap();
+    assert_eq!(
+        shown.request.headers[0].value,
+        format!("Bearer {}", crate::vars::MASK)
+    );
+    assert!(!format!("{shown:?}").contains("hunter2"));
+    assert_eq!(shown.response.unwrap().body, r#"{"path":"/echo/a"}"#);
+    let revealed = p.history.get(list[0].id, true).unwrap();
+    assert_eq!(revealed.request.headers[0].value, "Bearer hunter2");
+    // The server really did get the real value.
+    assert_eq!(
+        p.requests()[0].header("authorization"),
+        Some("Bearer hunter2")
+    );
+}
+
+#[tokio::test]
+async fn history_keeps_what_was_written_and_what_was_sent_after_scripts_changed_it() {
+    let p = Project::new().await.request(
+        "a",
+        scripted(
+            "/echo/a",
+            "req.headers['X-Added'] = 'by-script'; req.query.q = '1'",
+            "",
+            "",
+        ),
+    );
+    p.send("a").await;
+    let id = p.history.list("a.http.yaml")[0].id;
+    let sent = p.history.get(id, false).unwrap().request;
+    assert!(sent.headers.iter().any(|h| h.name == "X-Added"));
+    assert!(sent.query.iter().any(|q| q.name == "q"));
+    let source = p.history.source(id).unwrap();
+    assert!(source.headers.is_empty() && source.query.is_empty());
+    assert!(source.url.starts_with("{{base}}"), "{}", source.url);
+}
+
+#[tokio::test]
+async fn a_failed_send_is_recorded_but_a_request_that_could_not_be_prepared_is_not() {
+    let p = Project::new().await.request(
+        "down",
+        HttpRequest {
+            url: "http://127.0.0.1:1/".into(),
+            ..get("")
+        },
+    );
+    p.send("down").await;
+    let list = p.history.list("down.http.yaml");
+    assert_eq!(list.len(), 1);
+    assert!(list[0].failed);
+    assert!(p.history.get(list[0].id, false).unwrap().error.is_some());
+
+    let p = Project::new().await.request(
+        "unresolved",
+        HttpRequest {
+            url: "{{base}}/{{nope}}".into(),
+            ..get("")
+        },
+    );
+    p.send("unresolved").await;
+    assert!(p.history.is_empty());
+}
+
+#[tokio::test]
+async fn requests_run_by_scripts_are_recorded_too_and_marked() {
+    let p = Project::new()
+        .await
+        .folder("", AUTH_PRE, "")
+        .request("auth/login", login_request())
+        .request("orders/list", get("/echo/orders"));
+    p.send("orders/list").await;
+    // Each is filed under its own request, and the login is marked as run by a script.
+    let own = p.history.list("orders/list.http.yaml");
+    assert_eq!(own.len(), 1);
+    assert!(!own[0].nested);
+    let login = p.history.list("auth/login.http.yaml");
+    assert_eq!(login.len(), 1);
+    assert!(login[0].nested);
+}
+
+#[tokio::test]
+async fn an_unsaved_request_is_filed_under_the_key_it_was_sent_with() {
+    let p = Project::new().await;
+    let report = run(p.setup(), None, Some("untitled:1".into()), get("/echo/x")).await;
+    assert_eq!(report.error, None);
+    assert_eq!(p.history.list("untitled:1").len(), 1);
+    assert_eq!(p.history.len(), 1);
+}
+
+#[tokio::test]
+async fn streaming_requests_are_not_recorded() {
+    let (port, _) = ws_server().await;
+    let p = Project::new().await;
+    let streaming = start(&p, ws(port, "", "", "await socket.connect()"))
+        .await
+        .ok()
+        .unwrap();
+    streaming.run.run_test().await;
+    assert!(p.history.is_empty());
 }

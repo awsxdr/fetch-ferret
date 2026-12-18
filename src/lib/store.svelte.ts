@@ -9,6 +9,7 @@ import {
   type StreamUpdate,
 } from "./api";
 import type { Event as StreamEvent } from "./bindings/Event";
+import type { HistorySummary } from "./bindings/HistorySummary";
 import type { RequestKind } from "./bindings/RequestKind";
 import type { State as StreamState } from "./bindings/State";
 import type { ConsoleLine } from "./bindings/ConsoleLine";
@@ -46,7 +47,10 @@ export type Dialog =
   | { kind: "delete"; path: string }
   | { kind: "newEnvironment" }
   | { kind: "variables" }
-  | { kind: "scope"; file: string };
+  | { kind: "scope"; file: string }
+  | { kind: "history"; id: number }
+  | { kind: "cookies" }
+  | { kind: "settings" };
 
 /** The most events kept for a connection. The backend keeps the same number. */
 export const MAX_EVENTS = 10_000;
@@ -91,7 +95,13 @@ const blank = (kind: RequestKind = "http"): HttpRequest => ({
   headers: [],
   auth: null,
   body: null,
-  settings: { timeout: null, followRedirects: null, verifyTls: null, autoReconnect: null },
+  settings: {
+    timeout: null,
+    followRedirects: null,
+    verifyTls: null,
+    autoReconnect: null,
+    cookies: null,
+  },
   messages: [],
   scripts: { pre: "", post: "", tests: "" },
   docs: "",
@@ -129,6 +139,9 @@ class Store {
   dialog = $state<Dialog | null>(null);
   environment = $state<string | null>(null);
   warnings = $state<string[]>([]);
+  /** Requests sent this session, newest first. */
+  /** What each request has sent this session, by the request's path, newest first. */
+  histories = $state<Record<string, HistorySummary[]>>({});
   /** Bumped whenever something that affects variable resolution may have changed. */
   revision = $state(0);
 
@@ -160,8 +173,10 @@ class Store {
       throw `\`${name.trim()}\` is already open in another tab`;
     const renamed = await api.rename(path, name);
     const tab = this.tabs.find((t) => t.path === path);
+    await api.moveHistory(path, renamed);
     if (tab) tab.path = renamed;
     if (this.activePath === path) this.activePath = renamed;
+    await this.refreshHistory();
     this.project = await api.refreshProject();
   }
 
@@ -171,6 +186,7 @@ class Store {
     const tab = this.tabs.find((t) => t.path === path);
     if (tab && !isDirty(tab)) this.remove(tab);
     this.project = await api.refreshProject();
+    await this.refreshHistory();
   }
 
   get active() {
@@ -214,6 +230,17 @@ class Store {
     localStorage.setItem("lastProject", project.root);
     this.environment = await api.environment();
     this.changed();
+    await this.refreshHistory();
+  }
+
+  /** Reads the history of every open request, or of just one. */
+  async refreshHistory(only?: string) {
+    const paths = only
+      ? [only]
+      : this.tabs.filter((t) => t.draft.kind === "http").map((t) => t.path);
+    const found: Record<string, HistorySummary[]> = {};
+    for (const path of paths) found[path] = await api.history(path).catch(() => []);
+    this.histories = only ? { ...this.histories, ...found } : found;
   }
 
   async init() {
@@ -223,6 +250,7 @@ class Store {
     await listen<StreamUpdate>("stream-events", (e) => {
       this.tabs.find((t) => t.id === e.payload.id)?.log.add(e.payload);
     });
+    await listen("history-changed", () => this.refreshHistory());
     await listen<StreamFinished>("stream-finished", (e) => {
       const tab = this.tabs.find((t) => t.id === e.payload.id);
       if (tab) this.apply(tab, e.payload.report, true);
@@ -268,22 +296,26 @@ class Store {
           sending: null,
           log: new StreamLog(),
         });
+        await this.refreshHistory(path);
       });
     }
     if (this.tabs.some((t) => t.path === path)) this.activePath = path;
   }
 
-  newRequest(kind: RequestKind = "http") {
+  /** Opens a new unsaved request, empty or starting from `request`. */
+  newRequest(kind: RequestKind = "http", request?: HttpRequest) {
     const n = ++this.untitledCount;
     const path = `untitled:${n}`;
+    const start = request ? copy(request) : blank(kind);
     this.tabs.push({
       id: crypto.randomUUID(),
       path,
       gitConflict: false,
       untitled: n === 1 ? "Untitled" : `Untitled ${n}`,
       source: "",
+      // Starting from a request counts as unsaved work, so closing the tab asks first.
       saved: blank(kind),
-      draft: blank(kind),
+      draft: start,
       conflict: null,
       loadError: null,
       response: null,
@@ -308,10 +340,13 @@ class Store {
       const { request, source } = await api.load(path);
       this.project = await api.refreshProject();
       const wasActive = this.activePath === tab.path;
+      // Whatever it sent while it was untitled is now its history.
+      await api.moveHistory(tab.path, path);
       Object.assign(tab, { path, untitled: null, source, saved: request, draft: copy(request) });
       if (wasActive) this.activePath = path;
       this.naming = null;
       naming.done(true);
+      await this.refreshHistory();
     } catch (e) {
       Object.assign(naming, { busy: false, error: String(e) });
     }
@@ -327,6 +362,8 @@ class Store {
   private remove(tab: Tab) {
     if (tab.sending) api.cancel(tab.sending);
     if (tab.draft.kind !== "http") api.streamForget(tab.id);
+    // An untitled request's history can't be found again once its tab has gone.
+    if (tab.untitled) api.clearHistory(tab.path).catch(() => {});
     const i = this.tabs.findIndex((t) => t.path === tab.path);
     this.tabs.splice(i, 1);
     if (this.activePath === tab.path)
@@ -373,7 +410,7 @@ class Store {
     const id = crypto.randomUUID();
     Object.assign(tab, { sending: id, sendError: null, response: null, tests: [], console: [] });
     try {
-      const report = await api.send(id, tab.untitled ? null : tab.path, copy(tab.draft));
+      const report = await api.send(id, tab.untitled ? null : tab.path, tab.path, copy(tab.draft));
       Object.assign(tab, {
         response: report.response,
         sendError: report.error,

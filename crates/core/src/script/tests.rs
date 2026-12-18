@@ -7,6 +7,7 @@ struct Fake {
     console: Mutex<Vec<ConsoleLine>>,
     delay: Duration,
     socket: Mutex<Option<Arc<FakeSocket>>>,
+    jar: Arc<crate::cookies::CookieJar>,
 }
 
 /// A connection that already has messages waiting, and records what's sent.
@@ -71,6 +72,9 @@ impl Host for Fake {
             .clone()
             .map(|s| s as Arc<dyn Socket>)
     }
+    fn cookies(&self) -> Option<Arc<crate::cookies::CookieJar>> {
+        Some(self.jar.clone())
+    }
     fn get(&self, name: &str) -> Result<Option<String>, String> {
         if name == "broken" {
             return Err("unresolved variables: nested".into());
@@ -120,6 +124,7 @@ impl Fixture {
                 console: Mutex::default(),
                 delay: Duration::ZERO,
                 socket: Mutex::default(),
+                jar: Arc::default(),
             }),
             // The defaults, so that a slow machine doesn't fail a test that isn't about limits.
             // Tests that are about a limit set a short one.
@@ -169,6 +174,7 @@ impl Fixture {
             console: Mutex::default(),
             delay,
             socket: Mutex::default(),
+            jar: Arc::default(),
         });
         self
     }
@@ -236,6 +242,85 @@ async fn an_unknown_variable_is_undefined() {
         .await;
     assert_eq!(o.error, None);
     assert_eq!(f.get("r").as_deref(), Some("true"));
+}
+
+#[tokio::test]
+async fn a_script_can_read_the_cookies_a_server_set() {
+    let f = Fixture::new();
+    f.host.jar.store(
+        &"https://api.test/login".parse().unwrap(),
+        ["session=abc; Path=/; HttpOnly", "theme=dark"],
+    );
+    let o = f
+        .go("vars.set('s', cookies.get('session')); \
+             vars.set('none', String(cookies.get('nope'))); \
+             vars.set('count', cookies.all().length); \
+             vars.set('flag', cookies.all().find(c => c.name === 'session').httpOnly)")
+        .await;
+    assert_eq!(o.error, None);
+    assert_eq!(f.get("s").as_deref(), Some("abc"));
+    assert_eq!(f.get("none").as_deref(), Some("undefined"));
+    assert_eq!(f.get("count").as_deref(), Some("2"));
+    assert_eq!(f.get("flag").as_deref(), Some("true"));
+}
+
+#[tokio::test]
+async fn cookies_can_be_looked_up_for_a_particular_site() {
+    let f = Fixture::new();
+    f.host
+        .jar
+        .store(&"https://a.test/".parse().unwrap(), ["x=from-a"]);
+    f.host
+        .jar
+        .store(&"https://b.test/".parse().unwrap(), ["x=from-b"]);
+    let o = f
+        .go(
+            "vars.set('b', cookies.get('x', 'https://b.test/anything')); \
+             vars.set('c', String(cookies.get('x', 'https://c.test')))",
+        )
+        .await;
+    assert_eq!(o.error, None);
+    assert_eq!(f.get("b").as_deref(), Some("from-b"));
+    assert_eq!(f.get("c").as_deref(), Some("undefined"));
+}
+
+#[tokio::test]
+async fn a_script_can_set_delete_and_clear_cookies() {
+    let f = Fixture::new();
+    let o = f
+        .go(
+            "cookies.set('a', '1', { url: 'https://api.test', path: '/v1', secure: true }); \
+             cookies.set('b', '2', { url: 'https://api.test' })",
+        )
+        .await;
+    assert_eq!(o.error, None);
+    let url = "https://api.test/v1/x".parse().unwrap();
+    assert_eq!(
+        f.host
+            .jar
+            .header_for(&url)
+            .as_deref()
+            .map(|h| h.contains("a=1")),
+        Some(true)
+    );
+
+    f.go("cookies.delete('a')").await;
+    assert_eq!(f.host.jar.list().len(), 1);
+    f.go("cookies.delete('b', 'https://other.test')").await;
+    assert_eq!(f.host.jar.list().len(), 1, "a different site is left alone");
+    f.go("cookies.clear()").await;
+    assert!(f.host.jar.list().is_empty());
+}
+
+#[tokio::test]
+async fn bad_cookie_calls_say_what_is_wrong() {
+    let f = Fixture::new();
+    let o = f.go("cookies.set('a', '1')").await;
+    assert!(error(&o).contains("needs the site"), "{o:?}");
+    let o = f.go("cookies.set('a', '1', { url: 'nonsense' })").await;
+    assert!(error(&o).contains("cookies.set"), "{o:?}");
+    let o = f.go("cookies.get('a', 'nonsense')").await;
+    assert!(error(&o).contains("full address"), "{o:?}");
 }
 
 #[tokio::test]

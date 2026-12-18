@@ -28,7 +28,10 @@ use tokio::{
 };
 use ts_rs::TS;
 
-use crate::model::{HttpRequest, RequestKind};
+use crate::{
+    model::{HttpRequest, RequestKind},
+    network::Network,
+};
 
 /// Older events are dropped past this many.
 pub const MAX_EVENTS: usize = 10_000;
@@ -387,7 +390,22 @@ impl Session {
 
     /// Opens the connection and waits for it to be up. `request` has been through variable
     /// substitution.
-    pub async fn connect(&self, root: PathBuf, request: HttpRequest) -> Result<Handshake, String> {
+    /// For tests that don't care about the network settings.
+    #[cfg(test)]
+    pub(crate) async fn connect(
+        &self,
+        root: PathBuf,
+        request: HttpRequest,
+    ) -> Result<Handshake, String> {
+        self.connect_with(root, request, Arc::default()).await
+    }
+
+    pub async fn connect_with(
+        &self,
+        root: PathBuf,
+        request: HttpRequest,
+        network: Arc<Network>,
+    ) -> Result<Handshake, String> {
         match self.state() {
             State::Idle | State::Closed => {}
             _ => return Err("already connected".into()),
@@ -403,8 +421,9 @@ impl Session {
         let (commands, receiver) = mpsc::unbounded_channel();
         *shared.control.lock().unwrap() = Some(Control { commands });
         let (first, first_result) = oneshot::channel();
-        self.runtime
-            .spawn(supervise(shared, self.kind, root, request, receiver, first));
+        self.runtime.spawn(supervise(
+            shared, self.kind, root, request, network, receiver, first,
+        ));
         first_result
             .await
             .unwrap_or_else(|_| Err("the connection stopped unexpectedly".into()))
@@ -577,6 +596,7 @@ async fn supervise(
     kind: RequestKind,
     root: PathBuf,
     request: HttpRequest,
+    network: Arc<Network>,
     mut commands: mpsc::UnboundedReceiver<Command>,
     first: oneshot::Sender<Result<Handshake, String>>,
 ) {
@@ -590,11 +610,18 @@ async fn supervise(
             shared.set_state(State::Connecting);
         }
         let last_id = shared.last_event_id.lock().unwrap().clone();
+        if attempt == 1 && kind == RequestKind::Ws && network.has_custom_proxy() {
+            shared.note(
+                EventKind::Info,
+                "proxy",
+                "The proxy settings aren't used for WebSocket connections yet, so this connects directly",
+            );
+        }
         let opened = match kind {
-            RequestKind::Ws => ws::connect(&request)
+            RequestKind::Ws => ws::connect(&request, &network)
                 .await
                 .map(|(c, h)| (Conn::Ws(Box::new(c)), h)),
-            _ => sse::connect(&root, &request, last_id.as_deref())
+            _ => sse::connect(&root, &request, last_id.as_deref(), &network)
                 .await
                 .map(|(c, h)| (Conn::Sse(c), h)),
         };

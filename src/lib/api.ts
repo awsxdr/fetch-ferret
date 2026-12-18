@@ -1,6 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { HttpRequest } from "./bindings/HttpRequest";
 import type { Batch } from "./bindings/Batch";
+import type { CookieInfo } from "./bindings/CookieInfo";
+import type { HistoryEntry } from "./bindings/HistoryEntry";
+import type { HistorySummary } from "./bindings/HistorySummary";
+import type { NetworkSettings } from "./bindings/NetworkSettings";
 import type { HttpResponse } from "./bindings/HttpResponse";
 import type { InheritedHeader } from "./bindings/InheritedHeader";
 import type { LoadedRequest } from "./bindings/LoadedRequest";
@@ -13,7 +17,17 @@ import type { ScopeChange } from "./bindings/ScopeChange";
 import type { ScopeConfig } from "./bindings/ScopeConfig";
 import type { VariableInfo } from "./bindings/VariableInfo";
 
-export type { Batch, HttpRequest, HttpResponse, Project, RunReport };
+export type {
+  Batch,
+  CookieInfo,
+  HistoryEntry,
+  HistorySummary,
+  HttpRequest,
+  HttpResponse,
+  NetworkSettings,
+  Project,
+  RunReport,
+};
 
 /** New events for one tab's live connection. */
 export type StreamUpdate = Batch & { id: string };
@@ -36,8 +50,9 @@ export const api = {
     invoke<string>("create_request", { name, request }),
   rename: (path: string, name: string) => invoke<string>("rename_request", { path, name }),
   delete: (path: string) => invoke<void>("delete_request", { path }),
-  send: (id: string, path: Path, request: HttpRequest) =>
-    invoke<RunReport>("send_request", { id, path, request }),
+  /** `key` says whose history this send belongs to: the request's path, or its tab's placeholder. */
+  send: (id: string, path: Path, key: string, request: HttpRequest) =>
+    invoke<RunReport>("send_request", { id, path, key, request }),
   cancel: (id: string) => invoke<void>("cancel_request", { id }),
   check: (path: Path, request: HttpRequest) =>
     invoke<string | null>("check_request", { path, request }),
@@ -62,6 +77,30 @@ export const api = {
   streamDisconnect: (id: string) => invoke<void>("stream_disconnect", { id }),
   streamClear: (id: string) => invoke<void>("stream_clear", { id }),
   streamForget: (id: string) => invoke<void>("stream_forget", { id }),
+  history: (key: string) => invoke<HistorySummary[]>("list_history", { key }),
+  historyEntry: (id: number, reveal: boolean) =>
+    invoke<HistoryEntry | null>("get_history", { id, reveal }),
+  historySource: (id: number) => invoke<HttpRequest | null>("history_source", { id }),
+  deleteHistory: (id: number) => invoke<void>("delete_history", { id }),
+  clearHistory: (key: string) => invoke<void>("clear_history", { key }),
+  moveHistory: (from: string, to: string) => invoke<void>("move_history", { from, to }),
+  cookies: () => invoke<CookieInfo[]>("list_cookies"),
+  deleteCookie: (domain: string, path: string, name: string) =>
+    invoke<void>("delete_cookie", { domain, path, name }),
+  addCookie: (cookie: {
+    url: string;
+    name: string;
+    value: string;
+    path: string;
+    secure: boolean;
+    httpOnly: boolean;
+  }) => invoke<void>("add_cookie", { cookie }),
+  clearCookies: () => invoke<void>("clear_cookies"),
+  networkSettings: () => invoke<NetworkSettings>("get_network_settings"),
+  saveNetworkSettings: (settings: NetworkSettings) =>
+    invoke<string[]>("save_network_settings", { settings }),
+  setProxyPassword: (password: string | null) => invoke<void>("set_proxy_password", { password }),
+  proxyPasswordSet: () => invoke<boolean>("proxy_password_set"),
   clearScriptValue: (environment: string | null, name: string) =>
     invoke<void>("clear_script_value", { environment, name }),
   unignoredDotenv: () => invoke<string[]>("unignored_dotenv"),

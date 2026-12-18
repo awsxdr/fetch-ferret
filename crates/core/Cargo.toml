@@ -9,14 +9,16 @@ license.workspace = true
 aws-credential-types = { version = "1.4", features = ["hardcoded-credentials"] }
 aws-sigv4 = { version = "1.7", features = ["sign-http", "http1"] }
 base64 = "0.22"
+cookie_store = "0.22.1"
 dotenvy = "0.15"
 fastrand = "2"
 futures-util = "0.3.34"
 hmac = "0.13.0"
 md-5 = "0.11.0"
-reqwest = { version = "0.13", features = ["multipart"] }
+reqwest = { version = "0.13", features = ["multipart", "cookies"] }
 rquickjs = { version = "0.15.0", features = ["futures", "loader"] }
 rustls = "0.23.49"
+rustls-native-certs = "0.8.5"
 saphyr-parser = "0.4.1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
@@ -31,5 +33,7 @@ uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 proptest = "1.12.0"
+rcgen = "0.14.12"
 tempfile = "3.27.0"
 tokio = { version = "1.54.2", features = ["full"] }
+tokio-rustls = "0.26.6"

@@ -11,7 +11,10 @@ use std::{
 };
 
 use fetchferret_core::{
+    cookies::CookieJar,
+    history::History,
     model::HttpRequest,
+    network::{Network, NetworkSettings},
     runner::SystemEnv,
     vars::{Context, Values, VariableInfo},
 };
@@ -28,10 +31,19 @@ struct Inner {
     /// Typed secrets and script-set values, by project and environment (None is Default).
     /// Never serialised.
     session: HashMap<(String, Option<String>), Arc<Mutex<Values>>>,
+    /// Cookies, by project and environment. Memory only.
+    jars: HashMap<(String, Option<String>), Arc<CookieJar>>,
+    /// Request history, by project. Memory only.
+    histories: HashMap<String, Arc<History>>,
+    /// Proxy, certificates. Saved on this machine, in `settings.json`.
+    network: NetworkSettings,
+    /// The proxy's password, which is a secret and so is never saved.
+    proxy_password: Option<String>,
 }
 
 pub struct Store {
     file: PathBuf,
+    settings_file: PathBuf,
     inner: Mutex<Inner>,
 }
 
@@ -54,10 +66,17 @@ impl Store {
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        let settings_file = dir.join("settings.json");
+        let network = fs::read_to_string(&settings_file)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
         Self {
             file,
+            settings_file,
             inner: Mutex::new(Inner {
                 projects,
+                network,
                 ..Inner::default()
             }),
         }
@@ -72,6 +91,56 @@ impl Store {
         let tmp = self.file.with_extension("json.tmp");
         fs::write(&tmp, text).map_err(fail)?;
         fs::rename(&tmp, &self.file).map_err(fail)
+    }
+
+    pub fn network_settings(&self) -> NetworkSettings {
+        self.inner.lock().unwrap().network.clone()
+    }
+
+    /// Saves the proxy and certificate settings, and returns anything wrong with them.
+    pub fn set_network_settings(&self, settings: NetworkSettings) -> Result<Vec<String>, String> {
+        let fail =
+            |e: std::io::Error| format!("couldn't save to {}: {e}", self.settings_file.display());
+        if let Some(dir) = self.settings_file.parent() {
+            fs::create_dir_all(dir).map_err(fail)?;
+        }
+        let text = serde_json::to_string_pretty(&settings).expect("plain data serialises");
+        let tmp = self.settings_file.with_extension("json.tmp");
+        fs::write(&tmp, text).map_err(fail)?;
+        fs::rename(&tmp, &self.settings_file).map_err(fail)?;
+        let problems = settings.problems();
+        self.inner.lock().unwrap().network = settings;
+        Ok(problems)
+    }
+
+    pub fn set_proxy_password(&self, password: Option<String>) {
+        self.inner.lock().unwrap().proxy_password = password.filter(|p| !p.is_empty());
+    }
+
+    pub fn has_proxy_password(&self) -> bool {
+        self.inner.lock().unwrap().proxy_password.is_some()
+    }
+
+    pub fn jar(&self, root: &Path, environment: Option<&str>) -> Arc<CookieJar> {
+        let mut inner = self.inner.lock().unwrap();
+        let id = (key(root), environment.map(String::from));
+        inner.jars.entry(id).or_default().clone()
+    }
+
+    pub fn history(&self, root: &Path) -> Arc<History> {
+        let mut inner = self.inner.lock().unwrap();
+        inner.histories.entry(key(root)).or_default().clone()
+    }
+
+    /// The network settings for a request in this environment, with its cookie jar.
+    pub fn network(&self, root: &Path, environment: Option<&str>) -> Arc<Network> {
+        let jar = self.jar(root, environment);
+        let inner = self.inner.lock().unwrap();
+        Arc::new(Network {
+            settings: inner.network.clone(),
+            proxy_password: inner.proxy_password.clone(),
+            jar: Some(jar),
+        })
     }
 
     /// The selected environment if it still exists. None is the Default environment.

@@ -1,13 +1,6 @@
 //! WebSocket connections.
 
-use std::sync::Arc;
-
 use futures_util::{SinkExt, StreamExt};
-use rustls::{
-    DigitallySignedStruct, SignatureScheme,
-    client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
-    pki_types::{CertificateDer, ServerName, UnixTime},
-};
 use tokio::{net::TcpStream, sync::mpsc};
 use tokio_tungstenite::{
     Connector, MaybeTlsStream, WebSocketStream, connect_async_tls_with_config,
@@ -15,59 +8,9 @@ use tokio_tungstenite::{
 };
 
 use super::{Command, ConnectError, Ended, Handshake, Shared};
-use crate::{http, model::HttpRequest};
+use crate::{http, model::HttpRequest, network::Network};
 
 pub type Connection = WebSocketStream<MaybeTlsStream<TcpStream>>;
-
-/// Accepts any certificate, for requests that turn TLS verification off.
-#[derive(Debug)]
-struct AcceptAnything(Arc<rustls::crypto::CryptoProvider>);
-
-impl ServerCertVerifier for AcceptAnything {
-    fn verify_server_cert(
-        &self,
-        _: &CertificateDer<'_>,
-        _: &[CertificateDer<'_>],
-        _: &ServerName<'_>,
-        _: &[u8],
-        _: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        Ok(ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        _: &[u8],
-        _: &CertificateDer<'_>,
-        _: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        Ok(HandshakeSignatureValid::assertion())
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        _: &[u8],
-        _: &CertificateDer<'_>,
-        _: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        Ok(HandshakeSignatureValid::assertion())
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.0.signature_verification_algorithms.supported_schemes()
-    }
-}
-
-fn unverified() -> Connector {
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let config = rustls::ClientConfig::builder_with_provider(provider.clone())
-        .with_safe_default_protocol_versions()
-        .expect("the default protocol versions are valid")
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(AcceptAnything(provider)))
-        .with_no_client_auth();
-    Connector::Rustls(Arc::new(config))
-}
 
 /// Headers the handshake sets itself. Sending the request's own would break it.
 fn is_ours(name: &str) -> bool {
@@ -106,7 +49,10 @@ fn failed(e: tungstenite::Error) -> ConnectError {
     }
 }
 
-pub async fn connect(request: &HttpRequest) -> Result<(Connection, Handshake), ConnectError> {
+pub async fn connect(
+    request: &HttpRequest,
+    network: &Network,
+) -> Result<(Connection, Handshake), ConnectError> {
     if request.auth.as_ref().is_some_and(|a| a.kind == "awsv4") {
         return Err(ConnectError::fatal(
             "AWS signature auth isn't supported for WebSockets yet",
@@ -128,7 +74,32 @@ pub async fn connect(request: &HttpRequest) -> Result<(Connection, Handshake), C
             handshake.headers_mut().insert(name.clone(), value.clone());
         }
     }
-    let connector = (!request.settings.verify_tls.unwrap_or(true)).then(unverified);
+    // The jar only knows web addresses.
+    let jar = network
+        .jar
+        .as_ref()
+        .filter(|_| request.settings.cookies.unwrap_or(true));
+    let jar_url = {
+        let mut u = url.clone();
+        let _ = u.set_scheme(if url.scheme() == "wss" {
+            "https"
+        } else {
+            "http"
+        });
+        u
+    };
+    if let Some(cookie) = jar.and_then(|j| j.header_for(&jar_url))
+        && !handshake.headers().contains_key("cookie")
+        && let Ok(value) = cookie.parse()
+    {
+        handshake.headers_mut().insert("cookie", value);
+    }
+    let connector = network
+        .websocket_tls(
+            url.host_str().unwrap_or_default(),
+            request.settings.verify_tls.unwrap_or(true),
+        )?
+        .map(Connector::Rustls);
     let timeout = http::timeout(request)?;
     let (socket, response) = tokio::time::timeout(
         timeout,
@@ -138,6 +109,15 @@ pub async fn connect(request: &HttpRequest) -> Result<(Connection, Handshake), C
     .map_err(|_| ConnectError::retryable("the server didn't answer the WebSocket upgrade in time"))?
     .map_err(failed)?;
     let status = response.status();
+    if let Some(jar) = jar {
+        let cookies: Vec<String> = response
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|v| v.to_str().ok().map(String::from))
+            .collect();
+        jar.store(&jar_url, cookies);
+    }
     let handshake = Handshake {
         status: status.as_u16(),
         status_text: status.canonical_reason().unwrap_or_default().into(),

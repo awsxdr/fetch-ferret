@@ -167,6 +167,7 @@ settings:
   timeout: 10s              # default 30s
   followRedirects: false    # default true
   verifyTls: false          # default true
+  cookies: false            # use the cookie jar, default true
 ```
 
 ### 4.3 Project and folder files
@@ -578,6 +579,29 @@ Three panes, with a command palette for everything.
 - **+ New request** opens a menu: HTTP request, Server-sent events or WebSocket
 - Light and dark themes, following the OS by default
 
+### 8.1 History
+
+Every HTTP request that is sent is recorded, including ones run by a script with `run()` (marked as such), and ones that fail. Streaming connections aren't recorded. The history is in memory, per project, and is gone when the app closes.
+
+- **History belongs to each request.** A request's response pane has a History tab listing what that request has sent, newest first, with time, status and duration. A request run by another request's script is filed under the request that was run. An untitled request keeps its history until its tab closes, and it moves to the file when the request is saved or renamed. Selecting an entry shows the request as it was sent and the response.
+- **Secrets are masked.** The request shows `••••••` wherever a secret variable's value was used, and for values a script set for a variable the project doesn't declare, which are usually tokens. This is worked out while the variables are substituted, so a value that differs each time, such as `{{$uuid}}`, is shown as it was actually sent. **Show secrets** reveals the real values until switched back. Responses aren't masked, because the app can't know what in them is secret.
+- **Open as new request** opens what was written, with `{{variables}}` unexpanded, in an unsaved tab.
+- Each request keeps its last 50 sends, and about 64 MB is kept overall, oldest first. Entries can be deleted, or one request's history cleared.
+
+### 8.2 Cookies
+
+Cookies from responses are stored and sent on later matching requests, like a browser. Each project and environment has its own jar, in memory only. The Cookies dialog lists them by domain, with values hidden until asked for, and cookies can be deleted or cleared. A request can opt out in its Settings tab. Cookies come from `Set-Cookie` response headers, which needs no HTML, so there's no page for JavaScript to set them from. A cookie can also be added by hand in the dialog, and a `Cookie` header written by hand is left alone. Scripts can use the jar: `cookies.get(name, site?)`, `cookies.all()`, `cookies.set(name, value, { url, path?, secure?, httpOnly? })`, `cookies.delete(name, site?)` and `cookies.clear()`. The jar also applies to server-sent events, and to WebSocket handshakes, which both send cookies and store the ones the server sets.
+
+### 8.3 Settings: proxy and certificates
+
+These are saved on this machine, in the app's data folder, and never in a project. Certificate file paths differ per machine, and a client key is sensitive.
+
+- **Proxy:** the system's settings (the default, which follows the proxy environment variables and, on Windows, the system setting), none, or a custom proxy with a bypass list. Localhost and 127.0.0.1 always skip a custom proxy. A proxy password is a secret, so it's typed each session and never saved. WebSockets don't use a custom proxy yet, and the log says so.
+- **Certificate authorities:** extra PEM or DER files to trust, for every request.
+- **Client certificates** (mutual TLS): a certificate and key per host, matched exactly or as `*.example.com`. The key must be an unencrypted PEM file, and an encrypted one is refused with advice on decrypting a copy. PKCS#12 files aren't supported.
+- Saving checks the files and reports anything wrong, such as a missing file, without blocking the save.
+- Custom authorities and client certificates apply to HTTP, SSE and WebSockets alike, and `verifyTls: false` works for all three. These paths are tested against real TLS servers, including mutual TLS and `wss://`.
+
 ## 9. Postman import
 
 Imports Postman Collection v2.1 and environment exports into a new project folder.
@@ -597,7 +621,7 @@ Milestone 0 is repository and tooling setup. Each milestone after it ends with s
 3. **Variables.** Environments, secrets, `.env` files, inheritance, auth types except OAuth 2. Also renaming and deleting requests, and flagging merge conflicts. *Done.*
 4. **Scripting.** Pre, Post and Tests scripts, `run`, `skip`, console. *Done.*
 5. **Streaming.** SSE and WebSockets, including the event log and `socket` test API. *Done.*
-6. **Daily driver.** History, cookies, proxy and certs, OAuth 2, curl in/out, Postman import. **This completes v1.**
+6. **Daily driver.** History, cookies, proxy and certs, OAuth 2, curl in/out, Postman import. **This completes v1.** Done in three parts. *Part 1, history, cookies, proxy and certificates, is done. OAuth 2 and curl and Postman import are still to come.*
 7. **v2**, in an order to be decided after using v1 for a while.
 
 ## 11. Performance targets
@@ -646,6 +670,7 @@ All made 2026-12-17.
 - **Connections don't reconnect unless a request's `autoReconnect` setting is on.** Otherwise a closed connection shows what happened and offers Reconnect.
 - **The event log keeps the last 10,000 events**, in memory only.
 - **New requests are created from a menu** that asks for the type.
+- **Certificates and the proxy are configured per machine**, in app settings, not in the project. Secrets in history are masked by default. Cookies are automatic, with a viewer and a per-request opt-out.
 - **Requests have Pre, Post and Tests scripts.** Tests are about that request's own response. `run()` and `skip()` are available for calling and skipping requests.
 - **Stage-based tests are end-to-end tests in their own files, and are v2.** They will be the primary, visual mechanism for chaining requests.
 - **The name is FetchFerret.**

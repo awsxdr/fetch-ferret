@@ -542,3 +542,102 @@ fn text_can_be_expanded_and_says_what_is_missing() {
         .unwrap_err();
     assert!(e.contains("nope"), "{e}");
 }
+
+// Masking secrets for display.
+fn pair(f: &Fixture, req: &HttpRequest) -> (HttpRequest, HttpRequest) {
+    let lookup = |k: &str| f.system.get(k).cloned();
+    Context::load(f.dir.path(), None, f.env.as_deref(), &lookup)
+        .unwrap()
+        .prepare_pair(&f.values, req)
+        .unwrap()
+}
+
+fn request_with_secret_everywhere() -> HttpRequest {
+    HttpRequest {
+        method: "POST".into(),
+        url: "http://x/{{key}}?plain={{open}}".into(),
+        query: vec![p("k", "{{key}}")],
+        headers: vec![p("X-Key", "Bearer {{key}}"), p("X-Open", "{{open}}")],
+        body: Some(Body {
+            kind: BodyType::Json,
+            content: "{\"k\": \"{{key}}\"}".into(),
+            fields: vec![],
+        }),
+        auth: Some(Auth::new("bearer", &[("token", "{{key}}")])),
+        ..HttpRequest::default()
+    }
+}
+
+const WITH_SECRET: &str =
+    "vars:\n  key:\n    secret: true\n    env: KEY\n  open: visible\n  wrapped: \"id={{key}}\"\n";
+
+#[test]
+fn secrets_are_masked_everywhere_in_the_copy_for_showing() {
+    let f = layers(WITH_SECRET, "").system("KEY", "hunter2");
+    let (real, shown) = pair(&f, &request_with_secret_everywhere());
+    assert_eq!(real.url, "http://x/hunter2?plain=visible");
+    assert_eq!(shown.url, format!("http://x/{MASK}?plain=visible"));
+    assert_eq!(real.query[0].value, "hunter2");
+    assert_eq!(shown.query[0].value, MASK);
+    assert_eq!(real.headers[0].value, "Bearer hunter2");
+    assert_eq!(shown.headers[0].value, format!("Bearer {MASK}"));
+    assert_eq!(shown.headers[1].value, "visible");
+    assert_eq!(
+        shown.body.as_ref().unwrap().content,
+        format!("{{\"k\": \"{MASK}\"}}")
+    );
+    assert_eq!(real.auth.as_ref().unwrap().get("token"), "hunter2");
+    assert_eq!(shown.auth.as_ref().unwrap().get("token"), MASK);
+    let json = format!("{shown:?}");
+    assert!(!json.contains("hunter2"), "{json}");
+}
+
+#[test]
+fn a_typed_secret_is_masked_too() {
+    let f = layers("vars:\n  key:\n    secret: true\n", "").typed("key", "typed-value");
+    let (real, shown) = pair(&f, &get("http://x/{{key}}"));
+    assert_eq!(real.url, "http://x/typed-value");
+    assert_eq!(shown.url, format!("http://x/{MASK}"));
+}
+
+#[test]
+fn a_secret_inside_another_variable_is_still_masked() {
+    let f = layers(WITH_SECRET, "").system("KEY", "hunter2");
+    let (real, shown) = pair(&f, &get("http://x/{{wrapped}}"));
+    assert_eq!(real.url, "http://x/id=hunter2");
+    assert_eq!(shown.url, format!("http://x/id={MASK}"));
+}
+
+#[test]
+fn values_a_script_set_for_undeclared_variables_are_masked() {
+    let f = Fixture::new().scripted("token", "abc123");
+    let (real, shown) = pair(&f, &get("http://x/{{token}}"));
+    assert_eq!(real.url, "http://x/abc123");
+    assert_eq!(shown.url, format!("http://x/{MASK}"));
+}
+
+#[test]
+fn values_a_script_set_for_declared_variables_follow_the_declaration() {
+    let f = layers("vars:\n  plain: a\n  key:\n    secret: true\n", "")
+        .scripted("plain", "visible-now")
+        .scripted("key", "scripted-secret");
+    let (real, shown) = pair(&f, &get("http://x/{{plain}}/{{key}}"));
+    assert_eq!(real.url, "http://x/visible-now/scripted-secret");
+    assert_eq!(shown.url, format!("http://x/visible-now/{MASK}"));
+}
+
+#[test]
+fn values_that_differ_each_time_agree_between_the_two_copies() {
+    let f = Fixture::new();
+    let (real, shown) = pair(&f, &get("http://x/{{$uuid}}/{{$randomInt}}"));
+    assert_eq!(real.url, shown.url);
+}
+
+#[test]
+fn preparing_for_display_does_not_change_what_is_sent() {
+    let f = layers(WITH_SECRET, "").system("KEY", "hunter2");
+    let request = request_with_secret_everywhere();
+    let (real, _) = pair(&f, &request);
+    assert_eq!(real.url, "http://x/hunter2?plain=visible");
+    assert_eq!(real.headers.len(), 2);
+}

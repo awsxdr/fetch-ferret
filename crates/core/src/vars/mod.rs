@@ -312,14 +312,38 @@ impl Context {
         stack: &mut Vec<String>,
         missing: &mut Vec<String>,
     ) -> Result<String, String> {
-        let mut out = String::new();
+        Ok(self.expand_pair(text, values, stack, missing)?.0)
+    }
+
+    /// Whether a value found for `name` is a secret, and so shouldn't be shown. Anything a
+    /// script set for a variable the project doesn't declare is treated as one, because it's
+    /// usually a token.
+    fn is_secret(&self, name: &str, source: &Source) -> bool {
+        match self.variables.get(name) {
+            Some(variable) => variable.default.secret,
+            None => *source == Source::Script,
+        }
+    }
+
+    /// Substitutes variables, returning the text to send and the same text with secrets masked.
+    /// They're made together so that values that differ each time, like `{{$uuid}}`, agree.
+    fn expand_pair(
+        &self,
+        text: &str,
+        values: &Values,
+        stack: &mut Vec<String>,
+        missing: &mut Vec<String>,
+    ) -> Result<(String, String), String> {
+        let (mut out, mut shown) = (String::new(), String::new());
         let mut rest = text;
         while let Some(open) = rest.find("{{") {
             out += &rest[..open];
+            shown += &rest[..open];
             let after = &rest[open + 2..];
             let name = after.find("}}").map(|close| (&after[..close], close));
             let Some((raw, close)) = name.filter(|(n, _)| is_name(n.trim())) else {
                 out += "{";
+                shown += "{";
                 rest = &rest[open + 1..];
                 continue;
             };
@@ -327,6 +351,7 @@ impl Context {
             rest = &after[close + 2..];
             if let Some(value) = built_in(name) {
                 out += &value;
+                shown += &value;
                 continue;
             }
             match self.find(name, values) {
@@ -337,10 +362,19 @@ impl Context {
                         return Err(format!("the variable `{name}` refers to itself"));
                     }
                     stack.push(name.to_string());
-                    out += &self.expand(&value, values, stack, missing)?;
+                    let (real, masked) = self.expand_pair(&value, values, stack, missing)?;
+                    out += &real;
+                    shown += &masked;
                     stack.pop();
                 }
-                Some((value, _)) => out += &value,
+                Some((value, source)) => {
+                    shown += if self.is_secret(name, &source) {
+                        MASK
+                    } else {
+                        &value
+                    };
+                    out += &value;
+                }
                 None => {
                     if !missing.iter().any(|n| n == name) {
                         missing.push(name.to_string());
@@ -348,7 +382,7 @@ impl Context {
                 }
             }
         }
-        Ok(out + rest)
+        Ok((out + rest, shown + rest))
     }
 
     /// Every header to send, unexpanded, with the file it's inherited from (or `None` if it's
@@ -410,10 +444,19 @@ impl Context {
 
     /// Applies inheritance and substitutes variables.
     pub fn prepare(&self, values: &Values, request: &HttpRequest) -> Result<HttpRequest, String> {
+        Ok(self.prepare_pair(values, request)?.0)
+    }
+
+    /// Like [`Self::prepare`], and also returns the request with secrets masked, for showing.
+    pub fn prepare_pair(
+        &self,
+        values: &Values,
+        request: &HttpRequest,
+    ) -> Result<(HttpRequest, HttpRequest), String> {
         let mut out = request.clone();
 
         let merged = self.merge_headers(&request.headers);
-        let mut headers: Vec<Param> = merged.into_iter().map(|(_, h)| h.clone()).collect();
+        out.headers = merged.into_iter().map(|(_, h)| h.clone()).collect();
 
         let inherited = self.scopes.iter().rev().find_map(|(_, s)| s.auth.clone());
         let own_authorization = request
@@ -426,38 +469,59 @@ impl Context {
         }
         .filter(|a| a.kind != "none");
 
+        out.query.retain(|p| !p.disabled);
+        if let Some(body) = &mut out.body {
+            body.fields.retain(|p| !p.disabled);
+        }
+        // From here the two requests have exactly the same shape.
+        let mut shown = out.clone();
+
         let mut missing = vec![];
-        let mut sub = |text: &mut String| -> Result<(), String> {
-            *text = self.expand(text, values, &mut vec![], &mut missing)?;
+        let mut sub = |real: &mut String, masked: &mut String| -> Result<(), String> {
+            let (r, m) = self.expand_pair(real, values, &mut vec![], &mut missing)?;
+            *real = r;
+            *masked = m;
             Ok(())
         };
-        sub(&mut out.url)?;
-        out.query.retain(|p| !p.disabled);
-        for p in out.query.iter_mut().chain(headers.iter_mut()) {
-            sub(&mut p.name)?;
-            sub(&mut p.value)?;
+        sub(&mut out.url, &mut shown.url)?;
+        for (p, q) in out
+            .query
+            .iter_mut()
+            .chain(out.headers.iter_mut())
+            .zip(shown.query.iter_mut().chain(shown.headers.iter_mut()))
+        {
+            sub(&mut p.name, &mut q.name)?;
+            sub(&mut p.value, &mut q.value)?;
         }
-        if let Some(body) = &mut out.body {
-            sub(&mut body.content)?;
-            body.fields.retain(|p| !p.disabled);
-            for p in &mut body.fields {
-                sub(&mut p.name)?;
-                sub(&mut p.value)?;
+        if let (Some(body), Some(shown_body)) = (&mut out.body, &mut shown.body) {
+            sub(&mut body.content, &mut shown_body.content)?;
+            for (p, q) in body.fields.iter_mut().zip(shown_body.fields.iter_mut()) {
+                sub(&mut p.name, &mut q.name)?;
+                sub(&mut p.value, &mut q.value)?;
             }
         }
-        if let Some(Auth { fields, .. }) = &mut out.auth {
-            for (_, value) in fields {
-                sub(value)?;
+        if let (
+            Some(Auth { fields, .. }),
+            Some(Auth {
+                fields: shown_fields,
+                ..
+            }),
+        ) = (&mut out.auth, &mut shown.auth)
+        {
+            for ((_, value), (_, masked)) in fields.iter_mut().zip(shown_fields.iter_mut()) {
+                sub(value, masked)?;
             }
         }
-        out.headers = headers;
         if missing.is_empty() {
-            Ok(out)
+            Ok((out, shown))
         } else {
             Err(format!("unresolved variables: {}", missing.join(", ")))
         }
     }
 }
+
+/// What a secret is shown as.
+pub const MASK: &str = "••••••";
 
 fn is_name(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || "_-.$".contains(c))

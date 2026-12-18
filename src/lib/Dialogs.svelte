@@ -5,6 +5,9 @@
   import type { ScopeConfig } from "./bindings/ScopeConfig";
   import Params from "./Params.svelte";
   import { store } from "./store.svelte";
+  import CookiesDialog from "./CookiesDialog.svelte";
+  import HistoryDialog from "./HistoryDialog.svelte";
+  import SettingsDialog from "./SettingsDialog.svelte";
   import VariablesDialog from "./VariablesDialog.svelte";
 
   const dialog = $derived(store.dialog);
@@ -71,6 +74,12 @@
 
 {#if dialog?.kind === "variables"}
   <VariablesDialog />
+{:else if dialog?.kind === "history"}
+  <HistoryDialog id={dialog.id} />
+{:else if dialog?.kind === "cookies"}
+  <CookiesDialog />
+{:else if dialog?.kind === "settings"}
+  <SettingsDialog />
 {:else if dialog}
   <div class="backdrop">
     <form class="modal" class:wide={dialog.kind === "scope"} role="dialog" onsubmit={submit}>

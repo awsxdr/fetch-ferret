@@ -27,8 +27,10 @@ use serde::Serialize;
 use ts_rs::TS;
 
 use crate::{
+    history::{History, Record},
     http::{self, HttpResponse},
     model::{HttpRequest, RequestKind},
+    network::Network,
     project,
     script::{
         self, Cancel, ConsoleLine, Host, Limits, Script, Skip, Socket, SocketRecv, TestResult,
@@ -51,6 +53,9 @@ pub struct Setup {
     pub values: Arc<Mutex<Values>>,
     pub cancel: Arc<Cancel>,
     pub limits: Limits,
+    /// Proxy, certificates and cookies.
+    pub network: Arc<Network>,
+    pub history: Arc<History>,
     collected: Mutex<Collected>,
 }
 
@@ -67,6 +72,8 @@ impl Setup {
         system: SystemEnv,
         values: Arc<Mutex<Values>>,
         cancel: Arc<Cancel>,
+        network: Arc<Network>,
+        history: Arc<History>,
     ) -> Arc<Self> {
         Arc::new(Self {
             root,
@@ -75,6 +82,8 @@ impl Setup {
             values,
             cancel,
             limits: Limits::default(),
+            network,
+            history,
             collected: Mutex::default(),
         })
     }
@@ -111,9 +120,14 @@ impl Finished {
 
 /// Runs a request that the user asked for directly. `path` is its file within `requests/`, or
 /// `None` if it isn't saved.
-pub async fn run(setup: Arc<Setup>, path: Option<String>, request: HttpRequest) -> RunReport {
+pub async fn run(
+    setup: Arc<Setup>,
+    path: Option<String>,
+    key: Option<String>,
+    request: HttpRequest,
+) -> RunReport {
     let chain = path.iter().map(|p| strip_suffix(p)).collect();
-    let finished = execute(setup.clone(), chain, path, request, true).await;
+    let finished = execute(setup.clone(), chain, path, key, request, true).await;
     let collected = std::mem::take(&mut *setup.collected.lock().unwrap());
     RunReport {
         response: finished.response,
@@ -121,6 +135,13 @@ pub async fn run(setup: Arc<Setup>, path: Option<String>, request: HttpRequest) 
         tests: collected.tests,
         console: collected.console,
     }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
 }
 
 fn strip_suffix(path: &str) -> String {
@@ -157,6 +178,10 @@ impl Host for RunHost {
 
     fn unset(&self, name: &str) {
         self.setup.values.lock().unwrap().script.remove(name);
+    }
+
+    fn cookies(&self) -> Option<Arc<crate::cookies::CookieJar>> {
+        self.setup.network.jar.clone()
     }
 
     fn console(&self, line: ConsoleLine) {
@@ -197,7 +222,7 @@ async fn call(setup: Arc<Setup>, mut chain: Vec<String>, path: String) -> Result
     }
 
     chain.push(name.clone());
-    let finished = execute(setup, chain, Some(file), loaded.request, false).await;
+    let finished = execute(setup, chain, Some(file), None, loaded.request, false).await;
     if let Some(reason) = finished.skipped {
         return skipped(&reason);
     }
@@ -360,10 +385,11 @@ impl Plan {
         Ok(())
     }
 
-    /// Substitutes variables and applies inherited headers and auth.
-    fn prepare(&self, request: &HttpRequest) -> Result<HttpRequest, String> {
+    /// Substitutes variables and applies inherited headers and auth. Also returns the request
+    /// with secrets masked, for history.
+    fn prepare(&self, request: &HttpRequest) -> Result<(HttpRequest, HttpRequest), String> {
         let values = self.setup.values.lock().unwrap().clone();
-        self.context.prepare(&values, request)
+        self.context.prepare_pair(&values, request)
     }
 
     /// Runs the Post scripts, then the Tests if `with_tests`. Returns why one failed, if it did.
@@ -399,6 +425,7 @@ async fn execute(
     setup: Arc<Setup>,
     chain: Vec<String>,
     path: Option<String>,
+    key: Option<String>,
     mut request: HttpRequest,
     direct: bool,
 ) -> Finished {
@@ -406,17 +433,29 @@ async fn execute(
         Ok(plan) => plan,
         Err(e) => return Finished::failed(e),
     };
+    // What the user wrote, for opening it again from history.
+    let source = request.clone();
     if let Err(finished) = plan.run_pre(&mut request).await {
         return *finished;
     }
-    let prepared = match plan.prepare(&request) {
+    let (prepared, masked) = match plan.prepare(&request) {
         Ok(prepared) => prepared,
         Err(e) => return Finished::failed(e),
     };
     let sent = tokio::select! {
-        r = http::send(&setup.root, &prepared) => r,
+        r = http::send_with(&setup.root, &prepared, &setup.network) => r,
         _ = setup.cancel.cancelled() => Err("cancelled".into()),
     };
+    setup.history.record(Record {
+        at: now_ms(),
+        environment: setup.environment.clone(),
+        key: key.or_else(|| path.clone()).unwrap_or_default(),
+        source,
+        sent: prepared.clone(),
+        masked,
+        response: sent.clone(),
+        nested: !direct,
+    });
     let response = match sent {
         Ok(response) => response,
         Err(e) => return Finished::failed(e),
@@ -438,6 +477,7 @@ struct SessionSocket {
     root: PathBuf,
     /// The request as it will be sent.
     request: HttpRequest,
+    network: Arc<Network>,
 }
 
 fn handshake_json(h: &stream::Handshake) -> String {
@@ -456,17 +496,18 @@ fn handshake_json(h: &stream::Handshake) -> String {
 
 impl Socket for SessionSocket {
     fn connect(&self) -> script::Reply<Result<String, String>> {
-        let (session, root, request) = (
+        let (session, root, request, network) = (
             self.session.clone(),
             self.root.clone(),
             self.request.clone(),
+            self.network.clone(),
         );
         Box::pin(async move {
             if let (true, Some(handshake)) = (session.is_open(), session.handshake()) {
                 return Ok(handshake_json(&handshake));
             }
             session
-                .connect(root, request)
+                .connect_with(root, request, network)
                 .await
                 .map(|h| handshake_json(&h))
         })
@@ -530,7 +571,7 @@ pub async fn start_stream(
     if let Err(finished) = plan.run_pre(&mut request).await {
         return Err(fail(&setup, finished.error.unwrap_or_default()));
     }
-    let prepared = plan.prepare(&request).map_err(|e| fail(&setup, e))?;
+    let (prepared, _) = plan.prepare(&request).map_err(|e| fail(&setup, e))?;
     Ok(StreamRun {
         plan,
         session,
@@ -546,7 +587,10 @@ impl StreamRun {
     /// Opens the connection, for use by hand.
     pub async fn connect(&self) -> Result<stream::Handshake, String> {
         let root = self.plan.setup.root.clone();
-        self.session.connect(root, self.prepared.clone()).await
+        let network = self.plan.setup.network.clone();
+        self.session
+            .connect_with(root, self.prepared.clone(), network)
+            .await
     }
 
     /// What the scripts have written and tested so far, which isn't included again later.
@@ -569,6 +613,7 @@ impl StreamRun {
             session: self.session.clone(),
             root: self.plan.setup.root.clone(),
             request: self.prepared.clone(),
+            network: self.plan.setup.network.clone(),
         });
         let outcome = self
             .plan

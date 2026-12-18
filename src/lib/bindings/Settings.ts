@@ -4,4 +4,8 @@ export type Settings = { timeout: string | null, followRedirects: boolean | null
 /**
  * Streaming requests: reconnect by themselves when the connection drops.
  */
-autoReconnect: boolean | null, };
+autoReconnect: boolean | null, 
+/**
+ * Whether the cookie jar is used. The default is yes.
+ */
+cookies: boolean | null, };

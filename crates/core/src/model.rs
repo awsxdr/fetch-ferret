@@ -120,6 +120,8 @@ pub struct Settings {
     pub verify_tls: Option<bool>,
     /// Streaming requests: reconnect by themselves when the connection drops.
     pub auto_reconnect: Option<bool>,
+    /// Whether the cookie jar is used. The default is yes.
+    pub cookies: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
@@ -540,6 +542,7 @@ impl HttpRequest {
                 follow_redirects: boolean(get("followRedirects"), "followRedirects")?,
                 verify_tls: boolean(get("verifyTls"), "verifyTls")?,
                 auto_reconnect: boolean(get("autoReconnect"), "autoReconnect")?,
+                cookies: boolean(get("cookies"), "cookies")?,
             },
             messages: messages(v.get("messages"))?,
             scripts: Scripts {
@@ -602,6 +605,7 @@ impl HttpRequest {
                 "autoReconnect",
                 self.settings.auto_reconnect.filter(|_| stream),
             ),
+            ("cookies", self.settings.cookies),
         ] {
             if let Some(b) = b {
                 s.push((

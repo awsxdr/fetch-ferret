@@ -30,7 +30,12 @@
     }
     if (event.key === "Escape" && store.naming) return store.cancelName();
     // The variables dialog handles Escape itself, as it may have unsaved changes.
-    if (event.key === "Escape" && store.dialog && store.dialog.kind !== "variables")
+    if (
+      event.key === "Escape" &&
+      store.dialog &&
+      store.dialog.kind !== "variables" &&
+      store.dialog.kind !== "settings"
+    )
       return void (store.dialog = null);
     if (!tab || store.pending || store.naming || store.dialog || !(event.ctrlKey || event.metaKey))
       return;
@@ -101,6 +106,14 @@
         >
           <Icon name="open-project" />
         </button>
+        <button
+          class="icon"
+          title="Settings: proxy and certificates"
+          aria-label="Settings"
+          onclick={() => (store.dialog = { kind: "settings" })}
+        >
+          <Icon name="gear" />
+        </button>
       </header>
       <div class="environment">
         <select
@@ -127,6 +140,14 @@
           onclick={() => (store.dialog = { kind: "variables" })}
         >
           <Icon name="variables" />
+        </button>
+        <button
+          class="icon"
+          title="Cookies"
+          aria-label="Cookies"
+          onclick={() => (store.dialog = { kind: "cookies" })}
+        >
+          <Icon name="cookie" />
         </button>
         <button
           class="icon"

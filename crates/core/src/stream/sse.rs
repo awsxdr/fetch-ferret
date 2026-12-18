@@ -8,7 +8,7 @@ use std::path::Path;
 use tokio::sync::mpsc;
 
 use super::{Command, ConnectError, Ended, Handshake, Shared};
-use crate::{http, model::HttpRequest};
+use crate::{http, model::HttpRequest, network::Network};
 
 /// A line this long with no end is not an event stream.
 const MAX_LINE: usize = 8 * 1024 * 1024;
@@ -152,6 +152,7 @@ pub async fn connect(
     root: &Path,
     request: &HttpRequest,
     last_event_id: Option<&str>,
+    network: &Network,
 ) -> Result<(Connection, Handshake), ConnectError> {
     let mut request = request.clone();
     for (name, value) in [
@@ -171,7 +172,7 @@ pub async fn connect(
         }
     }
     let timeout = http::timeout(&request)?;
-    let (client, mut built) = http::build(root, &request, true).await?;
+    let (client, mut built) = http::build(root, &request, true, network).await?;
     if let Some(id) = last_event_id
         && let Ok(value) = reqwest::header::HeaderValue::from_str(id)
     {

@@ -9,9 +9,12 @@ use std::{
 };
 
 use fetchferret_core::{
+    cookies::CookieInfo,
+    history::{HistoryEntry, HistorySummary},
     model::HttpRequest,
     model::Param,
     model::ScopeConfig,
+    network::NetworkSettings,
     project::{self, LoadedRequest, LoadedScope, Project, SaveResult, ScopeChange},
     runner::{self, RunReport, Setup, StreamRun},
     script::Cancel,
@@ -143,9 +146,16 @@ fn rename_request(state: State<AppState>, path: String, name: String) -> Result<
 
 /// Moves a request to the recycle bin, so a slip of the mouse can be undone.
 #[tauri::command]
-fn delete_request(state: State<AppState>, path: String) -> Result<(), String> {
-    let file = project::request_file(&state.root()?, &path)?;
-    trash::delete(&file).map_err(|e| format!("couldn't move {path} to the recycle bin: {e}"))
+fn delete_request(
+    state: State<AppState>,
+    store: State<variables::Store>,
+    path: String,
+) -> Result<(), String> {
+    let root = state.root()?;
+    let file = project::request_file(&root, &path)?;
+    trash::delete(&file).map_err(|e| format!("couldn't move {path} to the recycle bin: {e}"))?;
+    store.history(&root).clear(&path);
+    Ok(())
 }
 
 #[tauri::command]
@@ -245,10 +255,12 @@ fn check_request(
 
 #[tauri::command]
 async fn send_request(
+    app: AppHandle,
     state: State<'_, AppState>,
     store: State<'_, variables::Store>,
     id: String,
     path: Option<String>,
+    key: String,
     request: HttpRequest,
 ) -> Result<RunReport, String> {
     let root = state.root()?;
@@ -265,9 +277,13 @@ async fn send_request(
         variables::system(),
         store.session(&root, environment.as_deref()),
         cancel,
+        store.network(&root, environment.as_deref()),
+        store.history(&root),
     );
-    let report = runner::run(setup, path, request).await;
+    let report = runner::run(setup, path, Some(key), request).await;
     state.in_flight.lock().unwrap().remove(&id);
+    // Requests were added to the history, and cookies may have changed.
+    let _ = app.emit("history-changed", ());
     Ok(report)
 }
 
@@ -358,6 +374,8 @@ fn stream_setup(
         variables::system(),
         store.session(&root, environment.as_deref()),
         cancel.clone(),
+        store.network(&root, environment.as_deref()),
+        store.history(&root),
     );
     Ok((setup, cancel))
 }
@@ -470,6 +488,161 @@ fn stream_forget(state: State<AppState>, id: String) {
     }
 }
 
+#[tauri::command]
+fn list_history(
+    state: State<AppState>,
+    store: State<variables::Store>,
+    key: String,
+) -> Result<Vec<HistorySummary>, String> {
+    Ok(store.history(&state.root()?).list(&key))
+}
+
+/// One history entry. Secrets are masked unless `reveal` is set.
+#[tauri::command]
+fn get_history(
+    state: State<AppState>,
+    store: State<variables::Store>,
+    id: u64,
+    reveal: bool,
+) -> Result<Option<HistoryEntry>, String> {
+    Ok(store.history(&state.root()?).get(id, reveal))
+}
+
+/// The request as it was written, to open it again.
+#[tauri::command]
+fn history_source(
+    state: State<AppState>,
+    store: State<variables::Store>,
+    id: u64,
+) -> Result<Option<HttpRequest>, String> {
+    Ok(store.history(&state.root()?).source(id))
+}
+
+#[tauri::command]
+fn delete_history(
+    app: AppHandle,
+    state: State<AppState>,
+    store: State<variables::Store>,
+    id: u64,
+) -> Result<(), String> {
+    store.history(&state.root()?).remove(id);
+    let _ = app.emit("history-changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+fn clear_history(
+    app: AppHandle,
+    state: State<AppState>,
+    store: State<variables::Store>,
+    key: String,
+) -> Result<(), String> {
+    store.history(&state.root()?).clear(&key);
+    let _ = app.emit("history-changed", ());
+    Ok(())
+}
+
+/// A request was saved or renamed, so its history moves with it.
+#[tauri::command]
+fn move_history(
+    state: State<AppState>,
+    store: State<variables::Store>,
+    from: String,
+    to: String,
+) -> Result<(), String> {
+    store.history(&state.root()?).rename(&from, &to);
+    Ok(())
+}
+
+/// The cookies of the selected environment.
+#[tauri::command]
+fn list_cookies(
+    state: State<AppState>,
+    store: State<variables::Store>,
+) -> Result<Vec<CookieInfo>, String> {
+    let root = state.root()?;
+    Ok(store.jar(&root, store.environment(&root).as_deref()).list())
+}
+
+#[tauri::command]
+fn delete_cookie(
+    state: State<AppState>,
+    store: State<variables::Store>,
+    domain: String,
+    path: String,
+    name: String,
+) -> Result<(), String> {
+    let root = state.root()?;
+    store
+        .jar(&root, store.environment(&root).as_deref())
+        .remove(&domain, &path, &name);
+    Ok(())
+}
+
+/// A cookie to add by hand.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NewCookie {
+    url: String,
+    name: String,
+    value: String,
+    path: String,
+    secure: bool,
+    http_only: bool,
+}
+
+/// Adds a cookie by hand, as if the site had set it.
+#[tauri::command]
+fn add_cookie(
+    state: State<AppState>,
+    store: State<variables::Store>,
+    cookie: NewCookie,
+) -> Result<(), String> {
+    let root = state.root()?;
+    store.jar(&root, store.environment(&root).as_deref()).add(
+        &cookie.url,
+        &cookie.name,
+        &cookie.value,
+        &cookie.path,
+        cookie.secure,
+        cookie.http_only,
+    )
+}
+
+#[tauri::command]
+fn clear_cookies(state: State<AppState>, store: State<variables::Store>) -> Result<(), String> {
+    let root = state.root()?;
+    store
+        .jar(&root, store.environment(&root).as_deref())
+        .clear();
+    Ok(())
+}
+
+#[tauri::command]
+fn get_network_settings(store: State<variables::Store>) -> NetworkSettings {
+    store.network_settings()
+}
+
+/// Saves the proxy and certificate settings. Returns what's wrong with them, if anything.
+#[tauri::command]
+fn save_network_settings(
+    store: State<variables::Store>,
+    settings: NetworkSettings,
+) -> Result<Vec<String>, String> {
+    store.set_network_settings(settings)
+}
+
+/// The proxy's password, for this session only.
+#[tauri::command]
+fn set_proxy_password(store: State<variables::Store>, password: Option<String>) {
+    store.set_proxy_password(password);
+}
+
+#[tauri::command]
+fn proxy_password_set(store: State<variables::Store>) -> bool {
+    store.has_proxy_password()
+}
+
 /// Forgets a value that a script set.
 #[tauri::command]
 fn clear_script_value(
@@ -524,6 +697,20 @@ pub fn run() {
             list_variables,
             set_secret,
             clear_script_value,
+            list_history,
+            get_history,
+            history_source,
+            delete_history,
+            clear_history,
+            move_history,
+            list_cookies,
+            delete_cookie,
+            add_cookie,
+            clear_cookies,
+            get_network_settings,
+            save_network_settings,
+            set_proxy_password,
+            proxy_password_set,
             check_request,
             inherited_headers,
             unignored_dotenv,

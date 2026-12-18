@@ -33,7 +33,7 @@ async fn read_head(socket: &mut TcpStream) -> (String, Vec<u8>) {
 
 /// A raw HTTP server. `handler` gets each connection with its request head and how many
 /// connections there have been before it.
-async fn serve<F, Fut>(handler: F) -> (u16, Heads)
+pub(crate) async fn serve<F, Fut>(handler: F) -> (u16, Heads)
 where
     F: Fn(TcpStream, String, Vec<u8>, usize) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ()> + Send + 'static,
@@ -60,9 +60,9 @@ where
     (port, heads)
 }
 
-const SSE_HEAD: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+pub(crate) const SSE_HEAD: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
 
-async fn say(socket: &mut TcpStream, text: &str) {
+pub(crate) async fn say(socket: &mut TcpStream, text: &str) {
     let _ = socket.write_all(text.as_bytes()).await;
     let _ = socket.flush().await;
 }

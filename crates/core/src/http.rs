@@ -16,7 +16,10 @@ use reqwest::{
 use serde::Serialize;
 use ts_rs::TS;
 
-use crate::model::{Auth, Body, BodyType, HttpRequest, Param};
+use crate::{
+    model::{Auth, Body, BodyType, HttpRequest, Param},
+    network::Network,
+};
 
 /// Bodies larger than this are cut short for display.
 const DISPLAY_LIMIT: usize = 2 * 1024 * 1024;
@@ -268,6 +271,7 @@ pub(crate) async fn build(
     root: &Path,
     req: &HttpRequest,
     streaming: bool,
+    network: &Network,
 ) -> Result<(reqwest::Client, reqwest::Request), String> {
     let method = Method::from_bytes(req.method.as_bytes())
         .map_err(|_| format!("`{}` isn't a valid HTTP method", req.method))?;
@@ -281,9 +285,15 @@ pub(crate) async fn build(
     } else {
         client.timeout(timeout)
     };
-    let client = client.build().map_err(describe)?;
-
     let (url, mut headers) = target(req)?;
+    let client = network
+        .configure(
+            client,
+            url.host_str().unwrap_or_default(),
+            req.settings.cookies.unwrap_or(true),
+        )?
+        .build()
+        .map_err(describe)?;
 
     let mut builder = client.request(method, url);
     if let Some(Body {
@@ -354,7 +364,15 @@ pub(crate) async fn build(
 }
 
 pub async fn send(root: &Path, req: &HttpRequest) -> Result<HttpResponse, String> {
-    let (client, request) = build(root, req, false).await?;
+    send_with(root, req, &Network::default()).await
+}
+
+pub async fn send_with(
+    root: &Path,
+    req: &HttpRequest,
+    network: &Network,
+) -> Result<HttpResponse, String> {
+    let (client, request) = build(root, req, false, network).await?;
     let started = Instant::now();
     let mut response = client.execute(request).await.map_err(describe)?;
     let status = response.status();

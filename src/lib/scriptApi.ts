@@ -60,6 +60,26 @@ const api: Entry[] = [
     ],
   },
   {
+    name: "cookies",
+    kind: "namespace",
+    info: "The cookie jar that requests use. Lasts until the app closes.",
+    members: [
+      m(
+        "get",
+        "(name, site?)",
+        "A cookie's value, or undefined. With a site, only one sent there.",
+      ),
+      m("all", "()", "Every cookie, as objects with domain, path, name, value and more."),
+      m(
+        "set",
+        "(name, value, { url, path?, secure?, httpOnly? })",
+        "Adds a cookie for a site, such as https://api.example.com.",
+      ),
+      m("delete", "(name, site?)", "Removes cookies with this name, optionally only for one site."),
+      m("clear", "()", "Removes every cookie."),
+    ],
+  },
+  {
     name: "req",
     kind: "variable",
     info: "The request. Changes made in a Pre script are sent.",

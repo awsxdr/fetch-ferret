@@ -66,6 +66,55 @@
   });
   g.env = Object.freeze({ name: host.environment });
 
+  // ---- cookies ----------------------------------------------------------------------------
+  // The jar the requests use, so a cookie a login set can be read and one can be added by hand.
+  const cookieList = () => JSON.parse(host.cookieList());
+  // Whether a cookie is sent to a host: its own, or a subdomain of it if it isn't host-only.
+  const reaches = (c, host) =>
+    c.hostOnly ? c.domain === host : host === c.domain || host.endsWith("." + c.domain);
+  const hostOf = (url) => {
+    // There's no URL class in here, so take the host out of the address by hand.
+    const m = /^https?:\/\/(?:[^/?#@]*@)?(\[[^\]]+\]|[^/?#:]+)/i.exec(String(url).trim());
+    if (!m) {
+      throw new TypeError(`cookies: "${url}" isn't a full address such as https://api.example.com`);
+    }
+    return m[1].toLowerCase();
+  };
+  g.cookies = Object.freeze({
+    // The value of a cookie, or undefined. With a site, only a cookie that would be sent there.
+    get: (name, site) => {
+      const want = site === undefined ? null : hostOf(site);
+      return cookieList().find((c) => c.name === name && (want === null || reaches(c, want)))
+        ?.value;
+    },
+    all: () => cookieList().map((c) => Object.freeze(c)),
+    set: (name, value, options) => {
+      const o = options ?? {};
+      if (typeof o !== "object" || !o.url) {
+        throw new TypeError(
+          'cookies.set needs the site it belongs to, such as cookies.set("a", "1", { url: "https://api.example.com" })',
+        );
+      }
+      host.cookieAdd(
+        String(o.url),
+        String(name),
+        String(value),
+        String(o.path ?? "/"),
+        !!o.secure,
+        !!o.httpOnly,
+      );
+    },
+    delete: (name, site) => {
+      const want = site === undefined ? null : hostOf(site);
+      for (const c of cookieList()) {
+        if (c.name === name && (want === null || reaches(c, want))) {
+          host.cookieRemove(c.domain, c.path, c.name);
+        }
+      }
+    },
+    clear: () => host.cookieClear(),
+  });
+
   // ---- crypto -----------------------------------------------------------------------------
   g.crypto = Object.freeze({
     hash: (algorithm, data, encoding = "hex") =>

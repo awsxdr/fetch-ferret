@@ -297,6 +297,17 @@
           Reconnect automatically when the connection drops
         </label>
       {/if}
+      <label>
+        Use the cookie jar
+        <select
+          value={String(tab.draft.settings.cookies ?? "")}
+          onchange={(e) => (tab.draft.settings.cookies = triState(e.currentTarget.value))}
+        >
+          <option value="">default (yes)</option>
+          <option value="true">yes</option>
+          <option value="false">no</option>
+        </select>
+      </label>
       <label class:hidden={kind === "ws"}>
         Follow redirects
         <select

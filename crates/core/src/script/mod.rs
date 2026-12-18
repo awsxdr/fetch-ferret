@@ -68,6 +68,10 @@ pub trait Host: Send + Sync + 'static {
     fn get(&self, name: &str) -> Result<Option<String>, String>;
     fn set(&self, name: &str, value: String);
     fn unset(&self, name: &str);
+    /// The cookie jar the requests use, if there is one.
+    fn cookies(&self) -> Option<Arc<crate::cookies::CookieJar>> {
+        None
+    }
     /// Called as each line is written, so output from scripts that run each other stays in the
     /// order it happened.
     fn console(&self, line: ConsoleLine);
@@ -563,6 +567,57 @@ fn install<'js>(bridge: &Object<'js>, b: Bridge) -> JsResult<()> {
     )?;
     let h = host.clone();
     bridge.set("unset", Func::from(move |name: String| h.unset(&name)))?;
+
+    // Cookies. Each call says what's wrong if there's no jar or the cookie isn't acceptable.
+    let h = host.clone();
+    bridge.set(
+        "cookieList",
+        Func::from(move |ctx: Ctx<'js>| -> JsResult<String> {
+            let jar = h
+                .cookies()
+                .ok_or_else(|| Exception::throw_message(&ctx, "there is no cookie jar here"))?;
+            serde_json::to_string(&jar.list())
+                .map_err(|e| Exception::throw_message(&ctx, &e.to_string()))
+        }),
+    )?;
+    let h = host.clone();
+    bridge.set(
+        "cookieAdd",
+        Func::from(
+            move |ctx: Ctx<'js>,
+                  url: String,
+                  name: String,
+                  value: String,
+                  path: String,
+                  secure: bool,
+                  http_only: bool|
+                  -> JsResult<()> {
+                let jar = h
+                    .cookies()
+                    .ok_or_else(|| Exception::throw_message(&ctx, "there is no cookie jar here"))?;
+                jar.add(&url, &name, &value, &path, secure, http_only)
+                    .map_err(|e| Exception::throw_message(&ctx, &format!("cookies.set: {e}")))
+            },
+        ),
+    )?;
+    let h = host.clone();
+    bridge.set(
+        "cookieRemove",
+        Func::from(move |domain: String, path: String, name: String| {
+            if let Some(jar) = h.cookies() {
+                jar.remove(&domain, &path, &name);
+            }
+        }),
+    )?;
+    let h = host.clone();
+    bridge.set(
+        "cookieClear",
+        Func::from(move || {
+            if let Some(jar) = h.cookies() {
+                jar.clear();
+            }
+        }),
+    )?;
 
     let (s, h) = (state.clone(), host.clone());
     let from = label;
