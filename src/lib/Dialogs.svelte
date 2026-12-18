@@ -6,7 +6,10 @@
   import Params from "./Params.svelte";
   import { store } from "./store.svelte";
   import CookiesDialog from "./CookiesDialog.svelte";
+  import CurlCopyDialog from "./CurlCopyDialog.svelte";
+  import CurlImportDialog from "./CurlImportDialog.svelte";
   import HistoryDialog from "./HistoryDialog.svelte";
+  import PostmanDialog from "./PostmanDialog.svelte";
   import SettingsDialog from "./SettingsDialog.svelte";
   import VariablesDialog from "./VariablesDialog.svelte";
 
@@ -80,6 +83,12 @@
   <CookiesDialog />
 {:else if dialog?.kind === "settings"}
   <SettingsDialog />
+{:else if dialog?.kind === "postman"}
+  <PostmanDialog />
+{:else if dialog?.kind === "curlImport"}
+  <CurlImportDialog />
+{:else if dialog?.kind === "curlCopy"}
+  <CurlCopyDialog />
 {:else if dialog}
   <div class="backdrop">
     <form class="modal" class:wide={dialog.kind === "scope"} role="dialog" onsubmit={submit}>

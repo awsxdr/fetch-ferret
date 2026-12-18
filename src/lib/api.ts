@@ -2,6 +2,11 @@ import { invoke } from "@tauri-apps/api/core";
 import type { HttpRequest } from "./bindings/HttpRequest";
 import type { Batch } from "./bindings/Batch";
 import type { CookieInfo } from "./bindings/CookieInfo";
+import type { PostmanImport } from "./bindings/PostmanImport";
+import type { PostmanReportItem } from "./bindings/PostmanReportItem";
+import type { CurlExport } from "./bindings/CurlExport";
+import type { CurlImport } from "./bindings/CurlImport";
+import type { CurlShell } from "./bindings/CurlShell";
 import type { OAuthStatus } from "./bindings/OAuthStatus";
 import type { HistoryEntry } from "./bindings/HistoryEntry";
 import type { HistorySummary } from "./bindings/HistorySummary";
@@ -24,6 +29,11 @@ export type {
   HistoryEntry,
   HistorySummary,
   OAuthStatus,
+  CurlExport,
+  PostmanImport,
+  PostmanReportItem,
+  CurlImport,
+  CurlShell,
   HttpRequest,
   HttpResponse,
   NetworkSettings,
@@ -55,6 +65,16 @@ export const api = {
   /** `key` says whose history this send belongs to: the request's path, or its tab's placeholder. */
   send: (id: string, path: Path, key: string, request: HttpRequest) =>
     invoke<RunReport>("send_request", { id, path, key, request }),
+  /** What importing Postman exports would make, and what couldn't be converted. */
+  postmanPreview: (paths: string[]) => invoke<PostmanImport>("postman_preview", { paths }),
+  /** Imports them as a new project in an empty folder, and opens it. */
+  postmanImport: (paths: string[], destination: string) =>
+    invoke<Project>("postman_import", { paths, destination }),
+  /** Reads a pasted curl command. A null shell means work it out. */
+  parseCurl: (text: string, shell: CurlShell | null) =>
+    invoke<CurlImport>("parse_curl", { text, shell }),
+  exportCurl: (path: Path, request: HttpRequest, shell: CurlShell, reveal: boolean) =>
+    invoke<CurlExport>("export_curl", { path, request, shell, reveal }),
   /** Whether the request's OAuth 2 sign-in has a token. Null if it doesn't use OAuth 2. */
   oauthStatus: (path: Path, request: HttpRequest) =>
     invoke<OAuthStatus | null>("oauth_status", { path, request }),

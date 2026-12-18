@@ -629,14 +629,33 @@ auth:
 - Streaming requests (SSE and WebSockets) get their token the same way.
 - Only Bearer tokens are supported. A token the server rejects isn't retried automatically: use **Forget the token**.
 
+### 8.5 curl in and out
+
+**Paste a curl command** (+ New request > From a curl command) to make a request. It's read and never run.
+
+- Bash, PowerShell and Windows' Command Prompt all quote differently, so the pasted command is read the way its shell would. The shell is worked out from the text and can be chosen. Browsers' "Copy as cURL" for Windows, with its `^"` for every quote, is read as Command Prompt. `curl.exe` commands with backticks, `$env:` or `@'...'@` here-strings are read as PowerShell. `$'...'` from browsers is read as Bash.
+- A shell's environment variables, `$TOKEN`, `$env:TOKEN` and `%TOKEN%`, become `{{TOKEN}}` variables, and the notes say so.
+- Supported: the method, URL, headers, `-d` and its variants, `--json`, `--data-urlencode`, `-F`, `-G`, `-I`, `-T`, `-u`, `--oauth2-bearer`, `--aws-sigv4`, `-A`, `-e`, `-b`, `-k`, `-L`, `--max-time`. The body type comes from the Content-Type. `-L` matters: curl doesn't follow redirects without it, so neither does the imported request.
+- Headers the client sets itself, such as `Accept-Encoding` and `Host`, are left out. Anything unsupported, such as a proxy, certificates or `-o`, is ignored and listed in the notes. Nothing is dropped silently.
+
+**Copy as curl** (the `curl` button next to Save) writes the request as a command for Bash, PowerShell 7.3+, Windows PowerShell 5.1 or Command Prompt, remembering the last choice and defaulting to what suits the computer.
+
+- Variables are filled in, and what the request inherits is included, so that it runs on its own.
+- **Secrets are not in the command.** They're written as environment variables of the same name, `"${NAME}"`, `${env:NAME}` or `%NAME%`, and the dialog lists what to set before running it. **Include secret values** puts the real ones in, with a warning. OAuth 2 tokens are never copied.
+- Each shell needs its own quoting, and the Windows shells hand their arguments to `curl.exe` differently: PowerShell 7.3+ passes them on as they are, Windows PowerShell 5.1 loses double quotes unless they're written `\"`, and Command Prompt writes `^"` and `^&` so that its own idea of quoting doesn't get in the way. A body with line breaks, which Command Prompt can't carry, has its JSON put on one line, or is sent from a file.
+- The quoting is tested by running the commands: Git Bash, PowerShell 7, Windows PowerShell 5.1 and Command Prompt are started with real `curl.exe` against a local server, and with awkward text in headers, bodies, forms and queries, what arrives is compared with what was meant. A shell that isn't installed is skipped.
+
 ## 9. Postman import
 
-Imports Postman Collection v2.1 and environment exports into a new project folder.
+The import button in the sidebar (or on the welcome screen) imports a Postman collection, and any environments and globals exported with it, as a new project in an empty folder. Collection v2.1 and v2.0 are read. A preview says what it will make and what can't be converted before anything is written.
 
-- Folders, requests, auth and variables map directly.
-- Variables Postman marks as secret are declared with `secret: true`. Their values are not imported.
-- Scripts are not imported. The import report lists the requests and folders that had them.
-- Every import produces a report of what was converted, changed or skipped. Nothing is dropped silently.
+- Folders, requests, query parameters, headers, bodies (raw JSON, XML and text, form, multipart, file and GraphQL), auth and variables map directly. Postman's `{{variables}}` are the same syntax, and its dynamic variables `{{$guid}}`, `{{$timestamp}}`, `{{$isoTimestamp}}` and `{{$randomInt}}` become `{{$uuid}}`, `{{$timestamp}}`, `{{$isoDate}}` and `{{$randomInt}}`.
+- Auth: bearer, basic, API key, AWS Signature and OAuth 2 (client credentials, and authorization code, which always uses PKCE and says which redirect address to register). Anything else, such as digest or NTLM, inherits from above instead, and is reported.
+- Collection and folder auth become the project's and the folder's. Collection variables become the project's variables. Environments become environment files, and globals become project variables. Folder variables are promoted to project variables if they don't clash with one, because folders can't define variables.
+- **Secrets are never written into the project.** A variable Postman calls secret, or whose name says it is (password, secret, token, API key), is declared as a secret with no value. A credential written straight into a request, such as a bearer token or an `Authorization` header, becomes a secret variable with no value, and the same credential used twice is one variable. The report says each time.
+- **Scripts are not imported**, because they use `pm.*`. The code of a request's scripts is kept in the request's Docs, so that it can be translated by hand, and the report lists every request, folder and collection that had scripts.
+- Names that can't be a file or folder name are changed, and duplicates numbered. Empty folders are skipped, and saved example responses aren't imported. Every import produces a report of what was skipped, changed or worth knowing, with nothing dropped silently.
+- The project folder must be new or empty, and nothing is ever written into one that has files in it.
 
 ## 10. Milestones
 
@@ -648,7 +667,7 @@ Milestone 0 is repository and tooling setup. Each milestone after it ends with s
 3. **Variables.** Environments, secrets, `.env` files, inheritance, auth types except OAuth 2. Also renaming and deleting requests, and flagging merge conflicts. *Done.*
 4. **Scripting.** Pre, Post and Tests scripts, `run`, `skip`, console. *Done.*
 5. **Streaming.** SSE and WebSockets, including the event log and `socket` test API. *Done.*
-6. **Daily driver.** History, cookies, proxy and certs, OAuth 2, curl in/out, Postman import. **This completes v1.** Done in three parts. *Parts 1 (history, cookies, proxy and certificates) and 2 (OAuth 2) are done. curl and Postman import are still to come.*
+6. **Daily driver.** History, cookies, proxy and certs, OAuth 2, curl in/out, Postman import. **This completes v1.** Done in three parts. *All three parts are done: history, cookies, proxy and certificates; OAuth 2; and curl and Postman import.*
 7. **v2**, in an order to be decided after using v1 for a while.
 
 ## 11. Performance targets

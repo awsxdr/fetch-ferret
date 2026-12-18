@@ -212,6 +212,22 @@ impl Store {
             .prepare(&self.values(root, env.as_deref()), request)
     }
 
+    /// The request as it would be sent, for writing as a curl command. Without `reveal`, a
+    /// secret is left as the name of its variable, so that the command can read it from the
+    /// environment instead.
+    pub fn prepare_for_curl(
+        &self,
+        root: &Path,
+        path: Option<&str>,
+        request: &HttpRequest,
+        reveal: bool,
+    ) -> Result<HttpRequest, String> {
+        let env = self.environment(root);
+        let (real, named) = Context::load(root, path, env.as_deref(), &system_env)?
+            .prepare_with_names(&self.values(root, env.as_deref()), request)?;
+        Ok(if reveal { real } else { named })
+    }
+
     /// Substitutes variables in some text, such as a WebSocket message about to be sent.
     pub fn expand(&self, root: &Path, text: &str) -> Result<String, String> {
         let env = self.environment(root);

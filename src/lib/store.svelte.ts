@@ -50,7 +50,10 @@ export type Dialog =
   | { kind: "scope"; file: string }
   | { kind: "history"; id: number }
   | { kind: "cookies" }
-  | { kind: "settings" };
+  | { kind: "settings" }
+  | { kind: "curlImport" }
+  | { kind: "postman" }
+  | { kind: "curlCopy" };
 
 /** The most events kept for a connection. The backend keeps the same number. */
 export const MAX_EVENTS = 10_000;
@@ -224,7 +227,7 @@ class Store {
     pending.proceed();
   }
 
-  private async show(project: Project) {
+  async show(project: Project) {
     this.project = project;
     this.tabs = [];
     this.activePath = null;

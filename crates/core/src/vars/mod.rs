@@ -312,7 +312,9 @@ impl Context {
         stack: &mut Vec<String>,
         missing: &mut Vec<String>,
     ) -> Result<String, String> {
-        Ok(self.expand_pair(text, values, stack, missing)?.0)
+        Ok(self
+            .expand_pair(text, values, stack, missing, Mask::Dots)?
+            .0)
     }
 
     /// Whether a value found for `name` is a secret, and so shouldn't be shown. Anything a
@@ -333,6 +335,7 @@ impl Context {
         values: &Values,
         stack: &mut Vec<String>,
         missing: &mut Vec<String>,
+        mask: Mask,
     ) -> Result<(String, String), String> {
         let (mut out, mut shown) = (String::new(), String::new());
         let mut rest = text;
@@ -362,17 +365,24 @@ impl Context {
                         return Err(format!("the variable `{name}` refers to itself"));
                     }
                     stack.push(name.to_string());
-                    let (real, masked) = self.expand_pair(&value, values, stack, missing)?;
+                    let (real, masked) = self.expand_pair(&value, values, stack, missing, mask)?;
                     out += &real;
                     shown += &masked;
                     stack.pop();
                 }
                 Some((value, source)) => {
-                    shown += if self.is_secret(name, &source) {
-                        MASK
+                    if self.is_secret(name, &source) {
+                        match mask {
+                            Mask::Dots => shown += MASK,
+                            Mask::Variable => {
+                                shown.push(VAR_OPEN);
+                                shown += name;
+                                shown.push(VAR_CLOSE);
+                            }
+                        }
                     } else {
-                        &value
-                    };
+                        shown += &value;
+                    }
                     out += &value;
                 }
                 None => {
@@ -453,6 +463,26 @@ impl Context {
         values: &Values,
         request: &HttpRequest,
     ) -> Result<(HttpRequest, HttpRequest), String> {
+        self.prepare_masked(values, request, Mask::Dots)
+    }
+
+    /// Like [`Self::prepare_pair`], but a secret is marked with its variable's name between
+    /// [`VAR_OPEN`] and [`VAR_CLOSE`] instead of with dots. For writing a command that reads the
+    /// secrets from the environment.
+    pub fn prepare_with_names(
+        &self,
+        values: &Values,
+        request: &HttpRequest,
+    ) -> Result<(HttpRequest, HttpRequest), String> {
+        self.prepare_masked(values, request, Mask::Variable)
+    }
+
+    fn prepare_masked(
+        &self,
+        values: &Values,
+        request: &HttpRequest,
+        mask: Mask,
+    ) -> Result<(HttpRequest, HttpRequest), String> {
         let mut out = request.clone();
 
         let merged = self.merge_headers(&request.headers);
@@ -478,7 +508,7 @@ impl Context {
 
         let mut missing = vec![];
         let mut sub = |real: &mut String, masked: &mut String| -> Result<(), String> {
-            let (r, m) = self.expand_pair(real, values, &mut vec![], &mut missing)?;
+            let (r, m) = self.expand_pair(real, values, &mut vec![], &mut missing, mask)?;
             *real = r;
             *masked = m;
             Ok(())
@@ -522,6 +552,18 @@ impl Context {
 
 /// What a secret is shown as.
 pub const MASK: &str = "••••••";
+
+/// Around a secret's variable name, where [`Context::prepare_with_names`] leaves one. These are
+/// private-use characters, which won't turn up in real text.
+pub const VAR_OPEN: char = '\u{E000}';
+pub const VAR_CLOSE: char = '\u{E001}';
+
+/// How a secret is written in the masked copy of a request.
+#[derive(Clone, Copy)]
+enum Mask {
+    Dots,
+    Variable,
+}
 
 fn is_name(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || "_-.$".contains(c))

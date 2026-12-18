@@ -81,6 +81,7 @@
     <div class="actions">
       <button onclick={() => store.choose("create")}>New project</button>
       <button class="primary" onclick={() => store.choose("open")}>Open project</button>
+      <button onclick={() => (store.dialog = { kind: "postman" })}>Import from Postman</button>
     </div>
     <p>A project is a folder. To create one, pick (or make) an empty folder.</p>
     {#if store.error}<p class="error">{store.error}</p>{/if}
@@ -105,6 +106,14 @@
           onclick={() => store.choose("open")}
         >
           <Icon name="open-project" />
+        </button>
+        <button
+          class="icon"
+          title="Import a Postman collection"
+          aria-label="Import a Postman collection"
+          onclick={() => (store.dialog = { kind: "postman" })}
+        >
+          <Icon name="import" />
         </button>
         <button
           class="icon"
@@ -186,6 +195,17 @@
                 {label}
               </button>
             {/each}
+            <hr />
+            <button
+              role="menuitem"
+              data-curl-import
+              onclick={() => {
+                newMenu = false;
+                store.dialog = { kind: "curlImport" };
+              }}
+            >
+              From a curl command…
+            </button>
           </div>
         {/if}
       </div>
@@ -394,6 +414,12 @@
     background: none;
     text-align: left;
     padding: 6px 8px;
+  }
+  .menu hr {
+    width: 100%;
+    margin: 4px 0;
+    border: 0;
+    border-top: 1px solid var(--border);
   }
   .menu button:hover {
     background: var(--hover);

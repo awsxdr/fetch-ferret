@@ -10,12 +10,14 @@ use std::{
 
 use fetchferret_core::{
     cookies::CookieInfo,
+    curl::{self, CurlShell},
     history::{HistoryEntry, HistorySummary},
     model::HttpRequest,
     model::Param,
     model::ScopeConfig,
     network::{Network, NetworkSettings},
     oauth,
+    postman::{self, PostmanImport},
     project::{self, LoadedRequest, LoadedScope, Project, SaveResult, ScopeChange},
     runner::{self, RunReport, Setup, StreamRun},
     script::Cancel,
@@ -97,6 +99,52 @@ fn create_project(app: AppHandle, state: State<AppState>, path: String) -> Resul
         .to_string_lossy()
         .into_owned();
     let project = project::create(&root, &name)?;
+    state.close_streams();
+    watch(&app, &state, root)?;
+    Ok(project)
+}
+
+/// Reads the Postman exports at `paths` and converts them, without writing anything.
+fn read_postman(paths: &[String]) -> Result<PostmanImport, String> {
+    const MAX: u64 = 200 * 1024 * 1024;
+    let mut inputs = vec![];
+    for path in paths {
+        let size = std::fs::metadata(path)
+            .map_err(|e| format!("couldn't read {path}: {e}"))?
+            .len();
+        if size > MAX {
+            return Err(format!(
+                "{path} is larger than 200 MB, which is too big to import"
+            ));
+        }
+        let text =
+            std::fs::read_to_string(path).map_err(|e| format!("couldn't read {path}: {e}"))?;
+        let name = PathBuf::from(path)
+            .file_name()
+            .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
+        inputs.push((name, text));
+    }
+    postman::convert(&inputs)
+}
+
+/// What importing these Postman exports would make, and what couldn't be converted.
+#[tauri::command]
+fn postman_preview(paths: Vec<String>) -> Result<PostmanImport, String> {
+    read_postman(&paths)
+}
+
+/// Imports the Postman exports as a new project in `destination`, which must be new or empty,
+/// and opens it.
+#[tauri::command]
+fn postman_import(
+    app: AppHandle,
+    state: State<AppState>,
+    paths: Vec<String>,
+    destination: String,
+) -> Result<Project, String> {
+    let converted = read_postman(&paths)?;
+    let root = PathBuf::from(destination);
+    let project = postman::write(&root, &converted)?;
     state.close_streams();
     watch(&app, &state, root)?;
     Ok(project)
@@ -555,6 +603,27 @@ fn move_history(
     Ok(())
 }
 
+/// Reads a pasted curl command. `shell` says how it was written, or is `None` to work it out.
+#[tauri::command]
+fn parse_curl(text: String, shell: Option<CurlShell>) -> Result<curl::CurlImport, String> {
+    curl::import(&text, shell)
+}
+
+/// Writes a request as a curl command. Secrets are left out, as references to environment
+/// variables, unless `reveal` is set.
+#[tauri::command]
+fn export_curl(
+    state: State<AppState>,
+    store: State<variables::Store>,
+    path: Option<String>,
+    request: HttpRequest,
+    shell: CurlShell,
+    reveal: bool,
+) -> Result<curl::CurlExport, String> {
+    let prepared = store.prepare_for_curl(&state.root()?, path.as_deref(), &request, reveal)?;
+    curl::export(&prepared, shell)
+}
+
 /// The OAuth 2 settings a request will use, once its variables are filled in and what it
 /// inherits is applied. `None` if it doesn't use OAuth 2.
 fn oauth_for(
@@ -786,6 +855,10 @@ pub fn run() {
             list_cookies,
             delete_cookie,
             add_cookie,
+            postman_preview,
+            postman_import,
+            parse_curl,
+            export_curl,
             oauth_status,
             oauth_sign_in,
             oauth_sign_out,
