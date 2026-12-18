@@ -120,7 +120,7 @@ jobs:
           PORTABLE: ${{ matrix.portable }}
         run: |
           version=$(node -p "require('./package.json').version")
-          mkdir dist
+          mkdir -p release-files
           for f in "$BUNDLE"/nsis/*-setup.exe "$BUNDLE"/msi/*.msi "$BUNDLE"/appimage/*.AppImage \
                    "$BUNDLE"/deb/*.deb "$BUNDLE"/rpm/*.rpm "$BUNDLE"/dmg/*.dmg; do
             [ -e "$f" ] || continue
@@ -128,19 +128,48 @@ jobs:
               *-setup.exe) ext="-setup.exe" ;;
               *) ext=".${f##*.}" ;;
             esac
-            cp "$f" "dist/FetchFerret-$version-$SLUG$ext"
+            cp "$f" "release-files/FetchFerret-$version-$SLUG$ext"
           done
           # A portable .exe is handy on Windows. On the others the bare binary is no use.
           if [ "$PORTABLE" = "true" ]; then
-            cp target/release/fetchferret.exe "dist/FetchFerret-$version-$SLUG-portable.exe"
+            cp target/release/fetchferret.exe "release-files/FetchFerret-$version-$SLUG-portable.exe"
           fi
-          ls -l dist
-          [ -n "$(ls dist)" ] || { echo "No installers were built"; exit 1; }
+          ls -l release-files
+          [ -n "$(ls release-files)" ] || { echo "No installers were built"; exit 1; }
+
+      # The command-line tool, `ferret`, as a plain archive: no installer needed on a CI machine.
+      - name: Build the command-line tool
+        shell: bash
+        env:
+          SLUG: ${{ matrix.slug }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          mkdir cli
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            cargo build --release -p fetchferret-cli --target aarch64-apple-darwin
+            cargo build --release -p fetchferret-cli --target x86_64-apple-darwin
+            lipo -create -output cli/ferret \
+              target/aarch64-apple-darwin/release/ferret target/x86_64-apple-darwin/release/ferret
+          elif [ "$RUNNER_OS" = "Windows" ]; then
+            cargo build --release -p fetchferret-cli
+            cp target/release/ferret.exe cli/
+          else
+            cargo build --release -p fetchferret-cli
+            cp target/release/ferret cli/
+          fi
+          cp LICENSE cli/
+          name="FetchFerret-cli-$version-$SLUG"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            (cd cli && 7z a -tzip "../release-files/$name.zip" .)
+          else
+            tar -czf "release-files/$name.tar.gz" -C cli .
+          fi
+          ls -l release-files
 
       - uses: actions/upload-artifact@v4
         with:
           name: FetchFerret-${{ matrix.slug }}
-          path: dist/*
+          path: release-files/*
           if-no-files-found: error
 
       - name: Attach to the draft release
@@ -150,7 +179,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ needs.draft.outputs.release-id }}
         run: |
-          for f in dist/*; do
+          for f in release-files/*; do
             gh api -X POST -H "Content-Type: application/octet-stream" \
               "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$(basename "$f")" \
               --input "$f" --silent

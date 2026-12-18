@@ -5,6 +5,7 @@
 //! project can have as many collections as it likes. What a script sets during a run is kept
 //! to that run, so one collection can't leave anything behind for another.
 
+pub mod report;
 mod run;
 
 use serde::{Deserialize, Serialize};
@@ -22,6 +23,12 @@ pub fn fresh_values(session: &Values) -> Values {
     let mut values = session.clone();
     values.script.clear();
     values
+}
+
+/// A request's path as a collection lists it: without `.http.yaml`.
+pub fn display_path(path: &str) -> &str {
+    path.strip_suffix(RequestKind::Http.suffix())
+        .unwrap_or(path)
 }
 
 pub use run::{

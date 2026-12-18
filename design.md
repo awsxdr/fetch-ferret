@@ -37,7 +37,7 @@ A fast, lightweight, cross-platform desktop app for building, running and testin
 ### v2
 - Collection runner. *Built: see section 6.5.*
 - Stage-based end-to-end tests: standalone test files with a visual, reorderable list of requests and code stages
-- Headless CLI for running tests in CI
+- Headless CLI for running collections and requests in CI. *Built: see section 6.8.*
 - OpenAPI import
 - Response diffing between runs or environments
 - GraphQL with schema introspection
@@ -521,6 +521,17 @@ Console output is passed up as each line is written, so output from a script and
 
 The "unresolved variables" notice under the URL bar can't tell whether a missing variable will be set by a Pre script, so it stays quiet when the request, its folders or the project have one.
 
+### 6.8 The command line
+
+`ferret` is a second program over the same core, in `crates/cli`. It has no window and no WebView, so it starts quickly and installs on a headless CI machine. It's released as a plain archive for each platform, next to the installers.
+
+- `ferret run <collection>` runs a collection as the app does. `ferret send <request>...` runs one or more requests in order and prints their response bodies on stdout, with the progress on stderr so a pipe gets only the response. Both take `--project`, `--env`, `--var`, `--junit`, `--json` and overrides for the collection's options.
+- **Exit codes** are 0 for a pass, 1 for a failed or errored request, 2 when it couldn't start, and 130 when interrupted. They are part of the interface: changing one is a major version.
+- **Reports** are JUnit XML, which CI systems show as test results (a test suite for each request, a test case for each test, and a request with no tests is a test case of its own), and JSON. Neither holds response bodies or headers unless `--include-responses` asks, because reports get uploaded and shared and responses can hold secrets.
+- **Secrets** come from environment variables and `.env` files, which is what the project's variables already say. There's nothing to type in, and no option to put a secret on the command line, where other programs can see it. `--var` is for values that aren't secret.
+- **A run starts empty.** It has none of the app's history, cookies, OAuth tokens, typed-in secrets, proxy or certificate settings, which belong to the person at the machine. The system proxy still applies. OAuth 2 sign-in needs a browser and so isn't available, though client credentials works.
+- `send` is a collection of the requests named, so it has the same rules for failure, tests, scripts and variables as everything else.
+
 ## 7. Architecture
 
 ```
@@ -539,7 +550,7 @@ The "unresolved variables" notice under the URL bar can't tell whether a missing
 └─────────────────────────────────────────┘
 ```
 
-All logic lives in `core`, which knows nothing about Tauri or the UI. The v2 CLI and MCP server then become thin front ends over the same code, and a request behaves identically in all three.
+All logic lives in `core`, which knows nothing about Tauri or the UI. The CLI (section 6.8) and the v2 MCP server then become thin front ends over the same code, and a request behaves identically in all three.
 
 ### Proposed libraries
 

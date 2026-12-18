@@ -1,0 +1,20 @@
+[package]
+name = "fetchferret-cli"
+description = "Runs FetchFerret collections and requests from the command line"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ferret"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive", "env"] }
+fetchferret-core = { path = "../core" }
+serde_json = "1"
+tokio = { version = "1.54.2", features = ["rt", "macros", "signal", "time"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1.54.2", features = ["full"] }

@@ -2,7 +2,7 @@
 
 A fast, lightweight, git-friendly API client for HTTP, WebSockets and SSE.
 
-**Early development.** Requests are plain YAML files in a project folder, so they review well in git. You can send HTTP requests, open SSE and WebSocket connections with a live event log, and use environments, variables, secrets and auth. JavaScript scripts run before and after requests and can test them. It can run collections of requests in order, with their tests. It keeps a history per request and a cookie jar, supports proxies, custom certificates and OAuth 2, and can import from Postman or curl and copy a request as a curl command for Bash, PowerShell or Command Prompt. See [design.md](design.md) for the plan.
+**Early development.** Requests are plain YAML files in a project folder, so they review well in git. You can send HTTP requests, open SSE and WebSocket connections with a live event log, and use environments, variables, secrets and auth. JavaScript scripts run before and after requests and can test them. It can run collections of requests in order, with their tests, in the app or from the command line. It keeps a history per request and a cookie jar, supports proxies, custom certificates and OAuth 2, and can import from Postman or curl and copy a request as a curl command for Bash, PowerShell or Command Prompt. See [design.md](design.md) for the plan.
 
 ## Download
 
@@ -11,6 +11,29 @@ Installers are attached to each [release](https://github.com/awsxdr/fetch-ferret
 - **Windows** is the platform this is built and tested on.
 - **macOS and Linux** builds are provided, but nobody has run them yet, so they might not work.
 - **The builds aren't code-signed**, so Windows SmartScreen and macOS Gatekeeper will warn about them. The release notes say how to get past that.
+
+## Command line
+
+`ferret` runs collections and requests without the app, so they can be a step in CI. It's a separate download on each release (`FetchFerret-cli-<version>-<platform>`), with no installer and nothing else to install.
+
+```sh
+ferret run "Checkout flow" --env staging --junit results.xml
+ferret send orders/get-order --env staging      # prints the response body
+```
+
+- It finds the project from the current folder upwards, or use `--project <dir>` (also `FETCHFERRET_PROJECT`). `--env` is also `FETCHFERRET_ENV`.
+- The exit code is **0** when everything passed, **1** when a request failed or hit an error, **2** when it couldn't start (no project, no such collection, a bad option) and **130** when interrupted.
+- Progress is printed as it goes. `--junit <file>` writes JUnit XML, which GitHub, GitLab, Jenkins and Azure DevOps show as test results, and `--json <file>` writes JSON. Neither has response bodies or headers unless you add `--include-responses`, because they can hold secrets.
+- It uses the collection's options, and `--stop-on-failure[=false]`, `--fail-on-http-error` and `--delay` override them.
+- **Secrets come from environment variables or a `.env` file**, as the project declares them. Nothing is saved, and `--var NAME=VALUE` is for values that aren't secret, since a command line is visible to other programs.
+- A run starts with nothing from the app: no cookies, tokens, history or typed-in secrets, and the proxy and certificate settings in the app aren't used (the system proxy is). OAuth 2 sign-in through a browser isn't possible, though client credentials works.
+
+```yaml
+# GitHub Actions
+- run: ferret run "Checkout flow" --env staging --junit results.xml
+  env:
+    STAGING_API_KEY: ${{ secrets.STAGING_API_KEY }}
+```
 
 ## Development
 
