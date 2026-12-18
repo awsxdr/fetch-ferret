@@ -734,3 +734,16 @@ All made 2026-12-17.
 - **Requests have Pre, Post and Tests scripts.** Tests are about that request's own response. `run()` and `skip()` are available for calling and skipping requests.
 - **Stage-based tests are end-to-end tests in their own files, and are v2.** They will be the primary, visual mechanism for chaining requests.
 - **The name is FetchFerret.**
+- **Versions are semantic**, starting at 0.1.0. See section 14.
+
+## 14. Versioning
+
+The app uses [semantic versioning](https://semver.org), written `MAJOR.MINOR.PATCH`, and a release is tagged `v` followed by the version, such as `v0.1.0`. The version lives in the workspace `Cargo.toml` and `package.json`, and a script keeps them together.
+
+- **Major:** a change that breaks the project file format, the scripting API or, from v2, the command line.
+- **Minor:** new features.
+- **Patch:** fixes.
+- **Before 1.0.0** any release may make a breaking change, and it bumps the minor number. 1.0.0 is the promise that those three won't break without a major version, and it will be made once someone besides the authors has used them for a while. The first release is **0.1.0**.
+- **No pre-release suffixes** such as `-beta.1`, which the Windows installer builder rejects. A build for testing is a normal version, marked as a pre-release on GitHub.
+- **The project file format has its own version**, `format: 1` in `project.yaml`, which changes only when the format does. The app should refuse to open, or warn about, a project with a newer format than it knows.
+- A release's notes say when it changes the project file format or the scripting API.

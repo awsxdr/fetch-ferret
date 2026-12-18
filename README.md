@@ -49,6 +49,8 @@ A normal day's work comes to under 10 GB. If it creeps up, `npm run clean` delet
 
 ## Releasing
 
+Versions are [semantic](https://semver.org): `MAJOR.MINOR.PATCH`, with a tag such as `v0.2.0`. A breaking change to the project file format or the scripting API is a major version, new features are minor, and fixes are patches. Until 1.0.0, a breaking change bumps the minor number instead. Don't use suffixes such as `-beta.1`, which the Windows installer rejects: a build for testing is a normal version, marked as a pre-release on GitHub. If a release changes the project file format or the scripting API, say so in its notes. Section 14 of [design.md](design.md) has the full rules.
+
 The version lives in the workspace `Cargo.toml` (Tauri names the installers from it) and `package.json`. A script keeps them together:
 
 ```sh
