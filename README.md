@@ -2,7 +2,15 @@
 
 A fast, lightweight, git-friendly API client for HTTP, WebSockets and SSE.
 
-**Early development.** You can build, send and save HTTP requests, with environments, variables, secrets and auth. Scripts, WebSockets and SSE are still to come. See [design.md](design.md) for the plan.
+**Early development.** Requests are plain YAML files in a project folder, so they review well in git. You can send HTTP requests, open SSE and WebSocket connections with a live event log, and use environments, variables, secrets and auth. JavaScript scripts run before and after requests and can test them. Request history, cookies, proxy settings, OAuth 2 and importing from Postman or curl are still to come. See [design.md](design.md) for the plan.
+
+## Download
+
+Installers are attached to each [release](https://github.com/awsxdr/fetch-ferret/releases).
+
+- **Windows** is the platform this is built and tested on.
+- **macOS and Linux** builds are provided, but nobody has run them yet, so they might not work.
+- **The builds aren't code-signed**, so Windows SmartScreen and macOS Gatekeeper will warn about them. The release notes say how to get past that.
 
 ## Development
 
@@ -28,6 +36,21 @@ npm run tauri dev
 | `cargo test --workspace`                 | Rust tests. Also regenerates the types in `src/lib/bindings/` |
 | `cargo clippy --workspace --all-targets` | Rust lints                                                    |
 
+## Releasing
+
+The version lives in the workspace `Cargo.toml` (Tauri names the installers from it) and `package.json`. A script keeps them together:
+
+```sh
+node scripts/version.mjs 0.2.0     # set it everywhere
+git commit -am "Release 0.2.0"
+git tag v0.2.0
+git push origin main v0.2.0
+```
+
+Pushing the tag runs the [Release workflow](.github/workflows/release.yml), which checks that the tag matches the version, builds installers for Windows, macOS and Linux, and attaches them to a **draft** release. Edit the draft's notes (the starting text is [.github/release-notes.md](.github/release-notes.md)) and publish it when you're happy.
+
+To try the build without releasing anything, run the workflow by hand from the Actions tab. The installers are attached to that run.
+
 ## Layout
 
 | Path           |                                                 |
@@ -35,6 +58,7 @@ npm run tauri dev
 | `src/`         | Svelte 5 + TypeScript UI                        |
 | `src-tauri/`   | Tauri shell, kept thin                          |
 | `crates/core/` | All application logic, with no Tauri dependency |
+| `scripts/`     | Release tooling                                 |
 
 ## License
 

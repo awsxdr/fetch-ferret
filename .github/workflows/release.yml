@@ -1,0 +1,112 @@
+# Builds installers for every platform.
+#
+# Push a tag like v0.2.0 to make a draft GitHub release with the installers attached. Review the
+# draft, then publish it. Running this workflow by hand (Actions > Release > Run workflow) builds
+# the installers without a release, and attaches them to the run so they can be tried first.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  draft:
+    name: Draft release
+    runs-on: ubuntu-latest
+    if: github.ref_type == 'tag'
+    permissions:
+      contents: write
+    outputs:
+      release-id: ${{ steps.create.outputs.id }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+
+      # A tag that doesn't match the version in the code would produce installers with the wrong
+      # name. Better to find out before spending twenty minutes building them.
+      - name: Check the tag matches the version
+        run: node scripts/version.mjs --check "$GITHUB_REF_NAME"
+
+      - name: Create the draft release
+        id: create
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          id=$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" \
+            -f tag_name="$GITHUB_REF_NAME" \
+            -f name="FetchFerret $GITHUB_REF_NAME" \
+            -F body=@.github/release-notes.md \
+            -F draft=true \
+            -F prerelease=true \
+            --jq .id)
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.name }})
+    needs: draft
+    # The draft job is skipped for a manual run, and that shouldn't stop the builds.
+    if: ${{ !cancelled() && (needs.draft.result == 'success' || needs.draft.result == 'skipped') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            args: ""
+            portable: true
+          - name: macOS
+            os: macos-latest
+            args: --target universal-apple-darwin
+            portable: false
+          - name: Linux
+            os: ubuntu-latest
+            args: ""
+            portable: false
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    env:
+      # AppImages are built with a tool that is itself an AppImage, which needs FUSE.
+      # This runs it without.
+      APPIMAGE_EXTRACT_AND_RUN: 1
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: npm
+
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      # One macOS app that runs on both Apple silicon and Intel.
+      - name: Add the macOS targets
+        if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - run: npm ci
+
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          releaseId: ${{ needs.draft.outputs.release-id }}
+          # These describe the release made by the draft job. The action checks them against it.
+          releaseDraft: true
+          prerelease: true
+          args: ${{ matrix.args }}
+          # A portable .exe is handy on Windows. On the others the bare binary is no use.
+          uploadPlainBinary: ${{ matrix.portable }}
+          uploadWorkflowArtifacts: true
