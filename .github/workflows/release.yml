@@ -166,11 +166,70 @@ jobs:
           fi
           ls -l release-files
 
-      - uses: actions/upload-artifact@v4
+      # Each file is its own artifact, not a zip of them all. Only the files this platform made
+      # match, and the rest are ignored.
+      - name: Upload the Windows installer
+        uses: actions/upload-artifact@v7
         with:
-          name: FetchFerret-${{ matrix.slug }}
-          path: release-files/*
-          if-no-files-found: error
+          path: release-files/*-setup.exe
+          archive: false
+          if-no-files-found: ignore
+
+      - name: Upload the Windows MSI
+        uses: actions/upload-artifact@v7
+        with:
+          path: release-files/*.msi
+          archive: false
+          if-no-files-found: ignore
+
+      - name: Upload the Windows portable
+        uses: actions/upload-artifact@v7
+        with:
+          path: release-files/*-portable.exe
+          archive: false
+          if-no-files-found: ignore
+
+      - name: Upload the Windows command-line tool
+        uses: actions/upload-artifact@v7
+        with:
+          path: release-files/FetchFerret-cli-*.zip
+          archive: false
+          if-no-files-found: ignore
+
+      - name: Upload the Linux AppImage
+        uses: actions/upload-artifact@v7
+        with:
+          path: release-files/*.AppImage
+          archive: false
+          if-no-files-found: ignore
+
+      - name: Upload the Linux deb
+        uses: actions/upload-artifact@v7
+        with:
+          path: release-files/*.deb
+          archive: false
+          if-no-files-found: ignore
+
+      - name: Upload the Linux rpm
+        uses: actions/upload-artifact@v7
+        with:
+          path: release-files/*.rpm
+          archive: false
+          if-no-files-found: ignore
+
+      - name: Upload the command-line tool (Linux and macOS)
+        uses: actions/upload-artifact@v7
+        with:
+          path: release-files/FetchFerret-cli-*.tar.gz
+          archive: false
+          if-no-files-found: ignore
+
+      - name: Upload the macOS disk image
+        uses: actions/upload-artifact@v7
+        with:
+          path: release-files/*.dmg
+          archive: false
+          if-no-files-found: ignore
 
       - name: Attach to the draft release
         if: github.ref_type == 'tag'
