@@ -1,0 +1,62 @@
+name: Bug report
+description: Something doesn't work the way it should
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting it. FetchFerret comes with **no support**, so there's no promise of a reply or a fix, but a clear report makes both more likely.
+
+        **Don't paste secrets.** Remove tokens, passwords and keys from anything you share here. For a security problem, please [report it privately](https://github.com/awsxdr/fetch-ferret/security/advisories/new) instead.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The smallest set of steps that shows it. A trimmed-down project or request file (with nothing private in it) helps a lot.
+      placeholder: |
+        1. Open a project with…
+        2. Send…
+        3. See…
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: FetchFerret version
+      description: In the app, Help > About. For the command line, `ferret --version`.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - macOS
+        - Linux
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where did it happen?
+      options:
+        - The app
+        - The ferret command line
+        - Both, or not sure
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: Error messages, screenshots, or the OS version and architecture, if you think they matter.

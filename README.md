@@ -4,6 +4,8 @@ A fast, lightweight, git-friendly API client for HTTP, WebSockets and SSE.
 
 **Early development.** Requests are plain YAML files in a project folder, so they review well in git. You can send HTTP requests, open SSE and WebSocket connections with a live event log, and use environments, variables, secrets and auth. JavaScript scripts run before and after requests and can test them. It can run collections of requests in order, with their tests, in the app or from the command line. It keeps a history per request and a cookie jar, supports proxies, custom certificates and OAuth 2, and can import from Postman or curl and copy a request as a curl command for Bash, PowerShell or Command Prompt. See [design.md](design.md) for the plan.
 
+**Free to use, including commercially, with no support.** FetchFerret is [MIT-licensed](#license-cost-and-support): use it at work, in a company, or in a product, at no cost. It comes as it is, and nobody offers support for it.
+
 ## Download
 
 Installers are attached to each [release](https://github.com/awsxdr/fetch-ferret/releases).
@@ -11,6 +13,71 @@ Installers are attached to each [release](https://github.com/awsxdr/fetch-ferret
 - **Windows** is the platform this is built and tested on.
 - **macOS and Linux** builds are provided, but nobody has run them yet, so they might not work.
 - **The builds aren't code-signed**, so Windows SmartScreen and macOS Gatekeeper will warn about them. The release notes say how to get past that.
+
+## Using FetchFerret
+
+### A project is a folder
+
+A project is a folder, and every request is a file in it, so the whole thing lives in git alongside your code. Nothing is stored anywhere else, apart from a few per-machine settings (the selected environment, proxy and certificates).
+
+1. **File > New > Project…** makes a project in a folder you choose. **File > Open project…** (Ctrl+O) opens an existing one. The app opens the last project again next time.
+2. **File > New > Request > HTTP request** (Ctrl+N), or **+ New** at the bottom of the sidebar, makes a request. Server-sent events and WebSocket requests are in the same menu, and so is making one from a pasted curl command. Folders in the sidebar are folders on disk.
+3. Type a URL, add headers, auth or a body, and press **Send** (Ctrl+Enter). Save with Ctrl+S. A dot on a tab means it has unsaved changes.
+
+The response pane has the body, headers, the results of your tests, what scripts logged, and a **History** of earlier responses for that request. History, cookies and anything a script sets are kept in memory only, and are gone when the app closes.
+
+```
+my-project/
+├── project.yaml          # name, variables, headers and auth for everything
+├── environments/         # staging.yaml, production.yaml...
+├── collections/          # lists of requests to run in order
+├── requests/             # one file per request, in folders
+│   └── orders/create-order.http.yaml
+└── scripts/              # JavaScript shared by your scripts
+```
+
+### Variables, environments and secrets
+
+Write `{{name}}` in a URL, header or body to use a variable. Open **Project > Variables…** to see them. Unresolved names are listed under the URL bar, and a request that has one isn't sent. `{{$uuid}}`, `{{$timestamp}}`, `{{$isoDate}}` and `{{$randomInt}}` are always available.
+
+- Variables are declared in `project.yaml` (the **Default** environment). Another environment, such as `staging`, only overrides their values. Pick one from the selector under the project name.
+- A variable can read its value from an environment variable, or from a `.env` file in the project (`.env`, or `.env.staging` for one environment). Add those files to `.gitignore`: the app warns if you haven't.
+- **Secrets** (tokens, passwords, keys) are never saved by the app, and a project file can't hold a value for one. A secret comes from an environment variable or `.env`, or you type it in each time the app starts.
+
+### Scripts and tests
+
+A request can have **Pre**, **Post** and **Tests** scripts in JavaScript, and so can folders and the project. Pre runs before the request is sent, Post after the response arrives, and Tests checks it:
+
+```js
+// Post: keep the token for the next request
+vars.set("token", res.json().token);
+
+// Tests
+test("created", () => expect(res.status).toBe(201));
+test("has an id", () => expect(res.json().id).toBeDefined());
+```
+
+The editors suggest what's available as you type. A script can call another saved request with `run("auth/login")`, skip a request, hash and sign with `crypto`, and import code from the project's `scripts/` folder. Values a script sets last until the app closes and are never written to a file.
+
+### Streaming
+
+A **Server-sent events** request shows its events in a log as they arrive. A **WebSocket** request does the same, and has a box under the log to send messages, with saved messages to choose from. Both can have tests, which can wait for and check events.
+
+### Running several requests
+
+**File > New > Collection…** makes a **collection**: a list of existing requests to run one after another. Add requests from the picker, drag them into order, and add one more than once if you need to. Press **Run** to see each result, its tests, response and console. A collection can stop at the first failure (the default), fail on 4xx and 5xx responses, and wait between requests. What a run sets in variables is kept to that run.
+
+The same collection runs in CI with [`ferret`](#command-line).
+
+### Bringing things in and taking them out
+
+- **File > Import > Postman collection…** turns a Postman export into a project, and says what couldn't be converted. Secrets in the export are never written to files.
+- **File > New > Request > From a curl command…** reads a pasted curl command. It's never run.
+- **Edit > Copy as curl command…** copies a request for Bash, PowerShell or Command Prompt. Secrets become references to environment variables instead of their values.
+
+### Other settings
+
+**File > Settings…** (Ctrl+,) has the proxy and the extra certificates to trust. **Project > Cookies…** shows the cookie jar. **Project > Project settings…** edits the project's headers, auth and scripts.
 
 ## Command line
 
@@ -96,6 +163,8 @@ To try the build without releasing anything, run the workflow by hand from the A
 | `crates/core/` | All application logic, with no Tauri dependency |
 | `scripts/`     | Release tooling                                 |
 
-## License
+## License, cost and support
 
-[MIT](LICENSE)
+FetchFerret is released under the [MIT License](LICENSE). It's **free to use for any purpose, including commercial use**, with no fee, no account and no limit on the number of people or projects. You can also modify it and redistribute it, as long as the licence text stays with it.
+
+**No support is offered.** It comes as it is, with no warranty and no promise that it works for you, that bugs will be fixed, or that questions will be answered. You're welcome to [report a problem](https://github.com/awsxdr/fetch-ferret/issues) or send a fix, but there's no guarantee of a reply. If you rely on it for something important, keep that in mind and consider pinning to a version you've tested.
