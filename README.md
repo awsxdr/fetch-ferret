@@ -163,6 +163,16 @@ To try the build without releasing anything, run the workflow by hand from the A
 | `crates/core/` | All application logic, with no Tauri dependency |
 | `scripts/`     | Release tooling                                 |
 
+## How AI was used
+
+FetchFerret is built with a lot of help from AI. Most of the code, the tests and the documentation were written by Claude, Anthropic's AI model, working through Claude Code. The maintainer sets the direction, makes the design decisions, and tries out and reviews the results. Commits made this way end with a `Co-Authored-By: Claude` line, so they can be found in the history.
+
+What that means for you:
+
+- **Automated tests and checks cover a lot of it** (the repository has hundreds of tests, and CI runs them on Windows, macOS and Linux), but passing tests aren't an audit. Nobody independent has reviewed the code, and that includes the parts that handle secrets, certificates and OAuth 2 tokens.
+- **Treat it as you would any early software**: try it on something that doesn't matter before you rely on it, and don't point it at a production system you can't afford to break.
+- **Anything you put in the app stays on your machine.** Nothing in it calls an AI service, and it doesn't send your requests, responses or project anywhere other than the servers you send them to.
+
 ## License, cost and support
 
 FetchFerret is released under the [MIT License](LICENSE). It's **free to use for any purpose, including commercial use**, with no fee, no account and no limit on the number of people or projects. You can also modify it and redistribute it, as long as the licence text stays with it.
